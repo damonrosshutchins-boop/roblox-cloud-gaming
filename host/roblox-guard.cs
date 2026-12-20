@@ -5,9 +5,9 @@
 // Start menu and every new window there, so without this guard a remote
 // viewer could leave Roblox with the Windows key or Alt+Tab and use the
 // owner's desktop. This guard runs as the owner in the desktop session and is
-// resident from logon (also started by launch-roblox.cmd if it is not
-// running). It acts only while the MTT virtual display is present, i.e. while
-// a virtual-display stream is on:
+// resident from logon (also started by launch-roblox.cmd, which refuses to
+// start Roblox while the guard is not running). It acts only while the MTT
+// virtual display is present, i.e. while a virtual-display stream is on:
 //
 //  * covers the virtual display with "Starting Roblox..." until the Roblox
 //    window is up, so the desktop is not shown or usable before Roblox;
@@ -18,34 +18,55 @@
 //    Alt+Enter, Alt+Space, F11, the Apps key and Print Screen. Physical keys
 //    (the owner at the PC) are never blocked;
 //  * refuses to send injected keys to any other focused window, so remote
-//    typing cannot reach the owner's apps, and takes the stream display back
-//    if another window opens on it; it does not take focus from the owner's
-//    windows on a physical screen;
+//    typing cannot reach the owner's apps;
+//  * blocks injected (remote) mouse button presses and wheel events unless the
+//    window under the pointer belongs to Roblox or to the guard cover, so
+//    remote clicks cannot reach the owner's windows, the taskbar, the Start
+//    menu or a notification. Physical mouse input is never blocked;
+//  * takes the stream display back on every tick if another window gets focus
+//    there (minimizes app windows, gives focus back to Roblox or the cover);
+//    it does not take focus from the owner's windows on a physical screen;
 //  * if Roblox closes while the stream is still connected, covers the
 //    virtual display with "Roblox closed" and keeps blocking remote escape
 //    keys until the stream ends;
-//  * closes Roblox when the virtual display goes away (stream ended).
+//  * closes Roblox when the virtual display goes away (stream ended);
+//  * watches MoonlightWeb's sharing board: if an invited-player stream runs
+//    while the Roblox virtual display is not present (for example, a guest
+//    joined a stream the owner started locally on the desktop), the guard
+//    revokes that invitation within about 8 seconds. This is a fail-closed
+//    backstop; the owner should still not start local streams while an
+//    invitation is live.
 //
 // Options (used by tests; nothing starts it with these in normal use):
-//   --watch <process name>   target process (default RobloxPlayerBeta)
-//   --simulate-virtual       treat the primary screen as the virtual display
-//                            and skip focus operations (hidden-desktop test)
+//   --watch <process name>        target process (default RobloxPlayerBeta)
+//   --simulate-virtual            treat the primary screen as the virtual
+//                                 display and skip focus operations
+//                                 (hidden-desktop test)
+//   --simulate-share-stream <n>   treat share slot n as streaming (test)
+//   --dry-run-share-watch         log share-watch revocations without calling
+//                                 MoonlightWeb (test)
 //
-// Build: csc.exe /nologo /target:winexe /out:roblox-guard.exe roblox-guard.cs
+// Build: csc.exe /nologo /target:winexe /optimize+ /out:roblox-guard.exe roblox-guard.cs
+// (needs System.Web.Extensions.dll, referenced by csc's default response file)
 
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net;
+using System.Net.Security;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal static class RobloxGuard
 {
     private const int WH_KEYBOARD_LL = 13;
+    private const int WH_MOUSE_LL = 14;
     private const int GWL_STYLE = -16;
     private const long WS_POPUP = 0x80000000L;
     private const long WS_VISIBLE = 0x10000000L;
@@ -67,8 +88,28 @@ internal static class RobloxGuard
     private const uint WM_CLOSE = 0x0010;
     private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 
+    // Mouse hook messages that start a press or scroll. Button releases are
+    // never blocked, so a press that went through cannot leave a button held.
+    private const int WM_LBUTTONDOWN = 0x0201;
+    private const int WM_RBUTTONDOWN = 0x0204;
+    private const int WM_MBUTTONDOWN = 0x0207;
+    private const int WM_MOUSEWHEEL = 0x020A;
+    private const int WM_XBUTTONDOWN = 0x020B;
+    private const int WM_MOUSEHWHEEL = 0x020E;
+
+    // A shared player stream that runs this long without the Roblox virtual
+    // display is revoked (unless the guard is engaged on the display).
+    private const double ShareGraceSeconds = 8.0;
+
     private const string TextStarting = "Starting Roblox...\r\n\r\nPlease wait.";
     private const string TextClosed = "Roblox closed.\r\n\r\nLeave the stream page to end your session.";
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT
@@ -89,6 +130,16 @@ internal static class RobloxGuard
         public IntPtr dwExtraInfo;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSLLHOOKSTRUCT
+    {
+        public POINT pt;
+        public uint mouseData;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct DISPLAY_DEVICE
     {
@@ -101,10 +152,14 @@ internal static class RobloxGuard
     }
 
     private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+    private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnhookWindowsHookEx(IntPtr hhk);
@@ -117,6 +172,9 @@ internal static class RobloxGuard
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(POINT pt);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
@@ -174,20 +232,27 @@ internal static class RobloxGuard
 
     private static LowLevelKeyboardProc _hookProc;
     private static IntPtr _hook = IntPtr.Zero;
+    private static LowLevelMouseProc _mouseHookProc;
+    private static IntPtr _mouseHook = IntPtr.Zero;
     private static System.Windows.Forms.Timer _timer;
     private static string _target = "RobloxPlayerBeta";
     private static string _logPath;
     private static uint _ownPid;
     private static bool _simulateVirtual;
     private static bool _noFocusOps;
+    private static int _simulatedShareSlot = -1;
+    private static bool _dryRunShareWatch;
+    private static Thread _watchThread;
+    private static ManualResetEvent _watchStop;
+    private static readonly object _logLock = new object();
+    private static readonly HashSet<string> _loggedOnce = new HashSet<string>();
 
     private static readonly HashSet<uint> _targetPids = new HashSet<uint>();
-    private static bool _engaged;
+    private static volatile bool _engaged;
     private static bool _streamKnown;
     private static Screen _streamScreen;
     private static bool _seenWindowThisStream;
     private static bool _closing;
-    private static bool _wantRefocus;
     private static bool _firstTickLogged;
     private static bool _enforcedLogged;
     private static bool _topmostLogged;
@@ -197,15 +262,32 @@ internal static class RobloxGuard
     private static DateTime _closeDeadline = DateTime.MinValue;
     private static OverlayForm _overlay;
 
+    // Share watchdog state, touched only by the watch thread.
+    private static readonly Dictionary<int, DateTime> _shareStreamSince = new Dictionary<int, DateTime>();
+    private static readonly Dictionary<int, DateTime> _shareRetryAfter = new Dictionary<int, DateTime>();
+
     private static void Log(string message)
     {
         try
         {
-            File.AppendAllText(_logPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + message + Environment.NewLine);
+            lock (_logLock)
+            {
+                File.AppendAllText(_logPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + message + Environment.NewLine);
+            }
         }
         catch
         {
         }
+    }
+
+    private static void LogOnce(string message)
+    {
+        bool fresh;
+        lock (_logLock)
+        {
+            fresh = _loggedOnce.Add(message);
+        }
+        if (fresh) Log(message);
     }
 
     [STAThread]
@@ -222,6 +304,16 @@ internal static class RobloxGuard
             {
                 _simulateVirtual = true;
                 _noFocusOps = true;
+            }
+            else if (args[i] == "--simulate-share-stream" && i + 1 < args.Length)
+            {
+                int slot;
+                if (int.TryParse(args[i + 1], out slot)) _simulatedShareSlot = slot;
+                i++;
+            }
+            else if (args[i] == "--dry-run-share-watch")
+            {
+                _dryRunShareWatch = true;
             }
         }
 
@@ -248,13 +340,40 @@ internal static class RobloxGuard
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            _hookProc = HookCallback;
+            _hookProc = KeyboardHookCallback;
             _hook = SetWindowsHookEx(WH_KEYBOARD_LL, _hookProc, GetModuleHandle(null), 0);
             if (_hook == IntPtr.Zero)
             {
                 Log("hook install failed error=" + Marshal.GetLastWin32Error());
                 return 1;
             }
+            _mouseHookProc = MouseHookCallback;
+            _mouseHook = SetWindowsHookEx(WH_MOUSE_LL, _mouseHookProc, GetModuleHandle(null), 0);
+            if (_mouseHook == IntPtr.Zero)
+            {
+                Log("mouse hook install failed error=" + Marshal.GetLastWin32Error());
+                UnhookWindowsHookEx(_hook);
+                _hook = IntPtr.Zero;
+                return 1;
+            }
+
+            // The share watchdog talks only to MoonlightWeb on this machine,
+            // whose certificate is self-signed. The process has no app.config,
+            // so enable TLS 1.2 explicitly.
+            ServicePointManager.SecurityProtocol =
+                SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+            ServicePointManager.ServerCertificateValidationCallback =
+                delegate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
+                {
+                    HttpWebRequest r = sender as HttpWebRequest;
+                    if (r == null || r.RequestUri == null) return false;
+                    return r.RequestUri.Host == "127.0.0.1" || r.RequestUri.Host == "localhost";
+                };
+            _watchStop = new ManualResetEvent(false);
+            _watchThread = new Thread(ShareWatchLoop);
+            _watchThread.IsBackground = true;
+            _watchThread.Name = "ShareWatch";
+            _watchThread.Start();
 
             _timer = new System.Windows.Forms.Timer();
             _timer.Interval = 150;
@@ -270,6 +389,7 @@ internal static class RobloxGuard
             {
                 _timer.Stop();
                 _timer.Dispose();
+                if (_watchStop != null) _watchStop.Set();
                 if (_overlay != null)
                 {
                     try
@@ -281,6 +401,11 @@ internal static class RobloxGuard
                     {
                     }
                     _overlay = null;
+                }
+                if (_mouseHook != IntPtr.Zero)
+                {
+                    UnhookWindowsHookEx(_mouseHook);
+                    _mouseHook = IntPtr.Zero;
                 }
                 UnhookWindowsHookEx(_hook);
                 _hook = IntPtr.Zero;
@@ -369,35 +494,23 @@ internal static class RobloxGuard
         }
         _engaged = true;
 
-        if (_overlay != null && _overlay.Visible)
+        // Take the stream display back from any other window that has focus
+        // there. This runs every tick, whether or not remote input arrived, so
+        // a window opened at the PC (Start menu, Task View, a dialog) cannot
+        // sit on the stream. The owner's windows on a physical screen are not
+        // touched.
+        IntPtr fg = GetForegroundWindow();
+        if (fg != IntPtr.Zero && !IsSafeForeground(fg) && IsOnScreen(fg, screen))
         {
-            IntPtr fg = GetForegroundWindow();
-            if (fg != IntPtr.Zero && !IsSafeForeground(fg) && IsOnScreen(fg, screen) && IsAppWindow(fg))
+            if (IsAppWindow(fg)) ShowWindow(fg, SW_MINIMIZE);
+            IntPtr back = IntPtr.Zero;
+            if (_overlay != null && _overlay.Visible) back = _overlay.Handle;
+            else if (win != IntPtr.Zero) back = win;
+            if (back != IntPtr.Zero) ForceForeground(back);
+            if (!_focusLogged)
             {
-                ForceForeground(_overlay.Handle);
-            }
-        }
-
-        if (_wantRefocus)
-        {
-            _wantRefocus = false;
-            IntPtr fg = GetForegroundWindow();
-            if (fg != IntPtr.Zero && !IsSafeForeground(fg) && IsOnScreen(fg, screen))
-            {
-                if (IsAppWindow(fg)) ShowWindow(fg, SW_MINIMIZE);
-                if (_overlay != null && _overlay.Visible)
-                {
-                    ForceForeground(_overlay.Handle);
-                }
-                else if (win != IntPtr.Zero)
-                {
-                    ForceForeground(win);
-                }
-                if (!_focusLogged)
-                {
-                    _focusLogged = true;
-                    Log("took the stream display back from another window");
-                }
+                _focusLogged = true;
+                Log("took the stream display back from another window");
             }
         }
     }
@@ -406,7 +519,6 @@ internal static class RobloxGuard
     {
         _streamKnown = false;
         _engaged = false;
-        _wantRefocus = false;
         _virtualMissingSince = DateTime.MinValue;
         if (_overlay != null && _overlay.Visible) _overlay.Hide();
         RefreshTargetPids();
@@ -428,7 +540,6 @@ internal static class RobloxGuard
     private static void IdleTick(DateTime now)
     {
         _engaged = false;
-        _wantRefocus = false;
         if (_overlay != null && _overlay.Visible) _overlay.Hide();
         if (!_closing) return;
 
@@ -689,16 +800,27 @@ internal static class RobloxGuard
         return false;
     }
 
-    private static bool ShouldBlockInjected(int vk, bool injected, bool alt, bool ctrl, bool foreignForeground, out bool wantRefocus)
+    private static bool ShouldBlockInjected(int vk, bool injected, bool alt, bool ctrl, bool foreignForeground)
     {
-        wantRefocus = false;
         if (!injected) return false;
-        wantRefocus = foreignForeground;
         if (IsEscapeKey(vk, alt, ctrl)) return true;
         return foreignForeground;
     }
 
-    private static IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    // Remote mouse presses and wheel events may only reach Roblox or the
+    // guard's own cover. Physical mouse input is never filtered.
+    private static bool ShouldBlockInjectedMouse(bool injected, bool pressOrWheel, bool foreignTarget)
+    {
+        return injected && pressOrWheel && foreignTarget;
+    }
+
+    private static bool IsMousePressMessage(int msg)
+    {
+        return msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN ||
+               msg == WM_XBUTTONDOWN || msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL;
+    }
+
+    private static IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
         try
         {
@@ -711,10 +833,8 @@ internal static class RobloxGuard
                     bool alt = (GetAsyncKeyState(0x12) & 0x8000) != 0;
                     bool ctrl = (GetAsyncKeyState(0x11) & 0x8000) != 0;
                     bool foreign = !IsSafeForeground(GetForegroundWindow());
-                    bool wantRefocus;
-                    if (ShouldBlockInjected((int)info.vkCode, injected, alt, ctrl, foreign, out wantRefocus))
+                    if (ShouldBlockInjected((int)info.vkCode, injected, alt, ctrl, foreign))
                     {
-                        if (wantRefocus) _wantRefocus = true;
                         return (IntPtr)1;
                     }
                 }
@@ -724,6 +844,192 @@ internal static class RobloxGuard
         {
         }
         return CallNextHookEx(_hook, nCode, wParam, lParam);
+    }
+
+    private static IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        try
+        {
+            if (nCode >= 0 && _engaged)
+            {
+                int msg = wParam.ToInt32();
+                if (IsMousePressMessage(msg))
+                {
+                    MSLLHOOKSTRUCT info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                    bool injected = (info.flags & 0x03) != 0; // LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED
+                    if (injected)
+                    {
+                        IntPtr at = WindowFromPoint(info.pt);
+                        bool foreignTarget = at == IntPtr.Zero || !IsSafeForeground(at);
+                        if (ShouldBlockInjectedMouse(injected, true, foreignTarget))
+                        {
+                            return (IntPtr)1;
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+        return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+    }
+
+    // ── Share watchdog ──────────────────────────────────────────────────────
+    // The invitation flow starts Roblox on the MoonlightWeb virtual display.
+    // MoonlightWeb also lets an invited player join a stream the owner started
+    // on the same host; multi_session_enabled:false does not change that path.
+    // If a shared player slot streams while the Roblox virtual display is not
+    // present, the guard revokes that invitation. Fail closed: a false alarm
+    // only ends the invitation.
+
+    private static void ShareWatchLoop()
+    {
+        while (true)
+        {
+            if (_watchStop != null && _watchStop.WaitOne(1000)) return;
+            try
+            {
+                ShareWatchTick(DateTime.UtcNow);
+            }
+            catch (Exception ex)
+            {
+                LogOnce("share watch error: " + ex.Message);
+            }
+        }
+    }
+
+    private static void ShareWatchTick(DateTime now)
+    {
+        if (_engaged)
+        {
+            _shareStreamSince.Clear();
+            return;
+        }
+        List<int> streaming = FetchStreamingShareSlots();
+        if (streaming == null) return;
+        if (_simulatedShareSlot >= 2 && !streaming.Contains(_simulatedShareSlot))
+            streaming.Add(_simulatedShareSlot);
+
+        List<int> gone = new List<int>();
+        foreach (KeyValuePair<int, DateTime> kv in _shareStreamSince)
+        {
+            if (!streaming.Contains(kv.Key)) gone.Add(kv.Key);
+        }
+        foreach (int s in gone)
+        {
+            _shareStreamSince.Remove(s);
+            Log("share watch: slot " + s + " stream ended before revoke");
+        }
+
+        foreach (int s in streaming)
+        {
+            DateTime since;
+            if (!_shareStreamSince.TryGetValue(s, out since))
+            {
+                since = now;
+                _shareStreamSince[s] = since;
+                Log("share watch: slot " + s + " is streaming without the Roblox display");
+            }
+            if ((now - since).TotalSeconds < ShareGraceSeconds) continue;
+            DateTime retryAfter;
+            if (_shareRetryAfter.TryGetValue(s, out retryAfter) && now < retryAfter) continue;
+            if (_dryRunShareWatch)
+            {
+                Log("share watch dry-run: would revoke slot " + s);
+                _shareStreamSince.Remove(s);
+                continue;
+            }
+            if (DeactivateShareSlot(s))
+            {
+                Log("share watch: revoked slot " + s + " invitation (no Roblox display for " + (int)ShareGraceSeconds + " s)");
+                _shareStreamSince.Remove(s);
+                _shareRetryAfter.Remove(s);
+            }
+            else
+            {
+                _shareRetryAfter[s] = now.AddSeconds(10);
+            }
+        }
+    }
+
+    private static List<int> FetchStreamingShareSlots()
+    {
+        try
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://127.0.0.1/api/share/status");
+            req.Method = "GET";
+            req.Timeout = 2000;
+            req.ReadWriteTimeout = 2000;
+            req.KeepAlive = false;
+            req.Proxy = null;
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            {
+                string body = reader.ReadToEnd();
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                Dictionary<string, object> root = js.DeserializeObject(body) as Dictionary<string, object>;
+                if (root == null) return null;
+                object slotsObj;
+                if (!root.TryGetValue("slots", out slotsObj)) return null;
+                object[] arr = slotsObj as object[];
+                if (arr == null) return null;
+                List<int> streaming = new List<int>();
+                foreach (object o in arr)
+                {
+                    Dictionary<string, object> d = o as Dictionary<string, object>;
+                    if (d == null) continue;
+                    object slotObj, streamObj, stateObj;
+                    if (!d.TryGetValue("slot", out slotObj) || !d.TryGetValue("streaming", out streamObj)) continue;
+                    int slot = Convert.ToInt32(slotObj);
+                    if (slot < 2) continue;
+                    bool isStreaming = streamObj is bool && (bool)streamObj;
+                    string state = d.TryGetValue("state", out stateObj) ? Convert.ToString(stateObj) : "";
+                    if (isStreaming && state != "off") streaming.Add(slot);
+                }
+                LogOnce("share watch: connected");
+                return streaming;
+            }
+        }
+        catch (Exception ex)
+        {
+            LogOnce("share watch: status read failed: " + ex.Message);
+            return null;
+        }
+    }
+
+    private static bool DeactivateShareSlot(int slot)
+    {
+        try
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(
+                "https://127.0.0.1/api/share/slots/" + slot + "/deactivate");
+            req.Method = "POST";
+            req.ContentType = "application/json";
+            req.Timeout = 3000;
+            req.ReadWriteTimeout = 3000;
+            req.KeepAlive = false;
+            req.Proxy = null;
+            req.ServicePoint.Expect100Continue = false;
+            byte[] data = Encoding.UTF8.GetBytes("{}");
+            req.ContentLength = data.Length;
+            using (Stream rs = req.GetRequestStream())
+            {
+                rs.Write(data, 0, data.Length);
+            }
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            {
+                int code = (int)resp.StatusCode;
+                if (code >= 200 && code < 300) return true;
+                LogOnce("share watch: revoke slot " + slot + " answered " + code);
+                return false;
+            }
+        }
+        catch (Exception ex)
+        {
+            LogOnce("share watch: revoke slot " + slot + " failed: " + ex.Message);
+            return false;
+        }
     }
 
     private sealed class OverlayForm : Form

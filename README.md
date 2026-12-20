@@ -1,6 +1,6 @@
 # Roblox Cloud Play
 
-Streams Roblox from this Windows PC to one remote browser. A static GitHub Pages site guards the play link and PIN with a password-sealed vault. The visitor gets the Roblox app on a virtual display and nothing else on the PC: no desktop, no app library, no other apps, no files or settings.
+Streams Roblox from this Windows PC to one remote browser. A static GitHub Pages site guards the play link and PIN with a password-sealed vault. The visitor gets the Roblox app on a virtual display and nothing else: no desktop, no app library, no other apps, no files or settings.
 
 ## How it works
 
@@ -14,14 +14,17 @@ Browser on GitHub Pages
 
 - **Host:** MoonlightWeb 0.5.1 on this PC. It captures and encodes the PC on the RTX 4050 and streams directly to the browser over WebRTC.
 - **Gate:** `site/` is a static Vite site. The play link (link + `#t=` token) and its 6-digit PIN are stored only as ciphertext in `site/src/vault.json` (payload schema 2). Argon2id (128 MiB, 5 iterations, 1 lane) derives the key; AES-256-GCM with a random salt, random IV and authenticated metadata seals the vault. The KDF settings and metadata format live in `site/src/vault-format.js`, shared by the browser and the sealer. The site password is never stored in the repository or built site.
-- **Guest invitation:** `npm run seal` mints a MoonlightWeb invitation on player slot 2. The invitation is bound to the **Roblox** host app card (id 2002, virtual display), grants keyboard + mouse + gamepad control (HID passthrough off), has no expiry, and works for one browser: the first browser that enters the PIN gets a guest cookie tied to the invitation. The visitor never signs in to MoonlightWeb, never sees the host app list, and cannot call host or admin APIs with the guest cookie. Joining starts Roblox automatically ("cold start").
-- **Roblox guard:** `host/roblox-guard.cs` is a small resident desktop program. It watches for MoonlightWeb's virtual display ("VDD by MTT", device `MTT1337`) and, while a virtual-display stream is active:
+- **Guest invitation:** `npm run seal` mints a MoonlightWeb invitation on player slot 2. The invitation is bound to the **Roblox** host app card (id 2002, virtual display), grants keyboard + mouse + gamepad control (HID passthrough off), has no expiry, and works for one browser: the first browser that enters the PIN gets a guest cookie tied to the invitation. The visitor never signs in to MoonlightWeb, never sees the host app list, and cannot call host or admin APIs with the guest cookie. Joining starts Roblox automatically (cold start) on the MoonlightWeb virtual display.
+- **Roblox guard:** `host/roblox-guard.cs` is a small resident desktop program. It starts at logon and waits idle. While MoonlightWeb's virtual display ("VDD by MTT", device `MTT1337`) is active, the guard:
   - covers the virtual display with "Starting Roblox..." until the Roblox window appears;
   - puts the Roblox window in borderless, topmost fullscreen on that display and keeps it there;
   - blocks **injected (remote) escape shortcuts** only: left/right Windows key, Alt+Tab, Alt+Esc, Ctrl+Esc, Ctrl+Shift+Esc, Alt+F4, Alt+Enter, Alt+Space, F11, Apps key, Print Screen. Physical keys at the PC are never blocked;
-  - drops injected keys while any other window has focus, so remote typing cannot reach the owner's apps, and takes the virtual display back if another window opens on it (it does not take focus from the owner's windows on a physical screen);
-  - if Roblox closes while the stream is still connected, shows "Roblox closed. Leave the stream page to end your session." and keeps blocking remote escape keys until the stream ends;
-  - closes Roblox when the virtual display goes away (stream ended).
+  - drops injected keys while any other window has focus, so remote typing cannot reach the owner's apps;
+  - blocks injected mouse button presses and wheel events unless the window under the pointer belongs to Roblox or to the guard cover, so remote clicks cannot reach the owner's windows, taskbar, Start menu or notifications. Physical mouse input is never blocked;
+  - takes the virtual display back on every tick (about 0.15 s) if another window gets focus there: app windows are minimized, and focus goes back to Roblox or the cover. The owner's windows on a physical screen are not touched;
+  - if Roblox closes while the stream is still connected, shows "Roblox closed. Leave the stream page to end your session." and keeps blocking remote input until the stream ends;
+  - closes Roblox when the virtual display goes away (stream ended);
+  - watches MoonlightWeb's sharing board: if a shared player stream runs for more than 8 seconds without the Roblox virtual display (for example, a guest joined a stream the owner started locally on the desktop), the guard deactivates that player slot. This is a fail-closed backstop and revokes the invitation until it is sealed again.
 
 ## Use the site
 
@@ -39,8 +42,9 @@ The unlocked tab shows the PIN until you press **Lock now**, reload, leave the p
 - Internet Access is enabled. The remote entry link is managed by MoonlightWeb's rendezvous service and is not stored on the site; only the invitation link is sealed in the vault.
 - UPnP is turned off because the router did not expose a usable UPnP gateway. The host uses direct WebRTC with STUN.
 - Certificate login is **disabled** (`cert_auth_enabled: false`). The old certificate token, browser sessions and certificate auth were revoked when the guest-invitation flow was set up. Admin access works only from this PC at `https://localhost`; remote admin stays off.
-- **Apps on this PC** lists only **Roblox**. Steam Big Picture was removed and dismissed. The Roblox card runs `host/launch-roblox.cmd`, which finds the newest `RobloxPlayerBeta.exe` under `%LOCALAPPDATA%\Roblox\Versions`, compiles the guard if `%LOCALAPPDATA%\RobloxCloudPlay\roblox-guard.exe` is missing, starts the guard if it is not already running, and then starts Roblox.
-- The guard is installed at `%LOCALAPPDATA%\RobloxCloudPlay\roblox-guard.exe` and starts at logon from the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `RobloxGuard` (it waits idle until the virtual display appears, so it is already blocking before a stream shows the desktop). Its log is `%LOCALAPPDATA%\RobloxCloudPlay\guard.log`.
+- **Several devices on one stream** is **disabled** (`multi_session_enabled: false` in `server.json`, which needs a MoonlightWeb restart to take effect). A device signed in to MoonlightWeb cannot join a stream running on this PC. This setting is file-only and is not shown on the admin page.
+- **Apps on this PC** lists only **Roblox**. Steam Big Picture was removed and dismissed. The Roblox card runs `host/launch-roblox.cmd`, which finds the newest `RobloxPlayerBeta.exe` under `%LOCALAPPDATA%\Roblox\Versions`, compiles the guard if `%LOCALAPPDATA%\RobloxCloudPlay\roblox-guard.exe` is missing, starts the guard, waits until the guard process is running, and only then starts Roblox. If the guard is missing or does not start, the script exits and Roblox does not start.
+- The guard is installed at `%LOCALAPPDATA%\RobloxCloudPlay\roblox-guard.exe` and starts at logon from the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `RobloxGuard`. It is a normal program in the signed-in desktop session, not a Windows service. Its log is `%LOCALAPPDATA%\RobloxCloudPlay\guard.log`.
 - To rebuild the guard after editing `host/roblox-guard.cs`, compile it and restart the guard:
 
   ```bat
@@ -56,7 +60,7 @@ Keep this PC powered on, awake, and signed in while someone streams. MoonlightWe
 
 ## Re-seal the vault (new play link + PIN)
 
-Run this whenever the play link or PIN leaked, someone else needs access, the visitor's browser lost its cookie, or you want to rotate the invitation. Node.js 20+ is required.
+Run this whenever the play link or PIN leaked, someone else needs access, an invitation was revoked (for example by the guard watchdog or Close in Admin), the visitor's browser lost its cookie, or you want to rotate the invitation. Node.js 20+ is required.
 
 ```bash
 cd site
@@ -68,7 +72,14 @@ unset VAULT_PASSWORD
 npm run build
 ```
 
-`npm run seal` talks to `https://127.0.0.1` on this PC. It checks that Internet Access is online, the host is online, no stream is running, **Apps on this PC** contains only Roblox, and no other launcher card is still listed. It then sets slot 2 permissions (keyboard + mouse + gamepad, HID off), activates slot 2 with the Roblox app and no expiry, checks that the link is a public `https://` guest link on the rendezvous origin, names the slot `Player`, and encrypts `{ schema: 2, playUrl, pin }` with `VAULT_PASSWORD`. The password comes from the environment only and is never written to disk. The sealer never prints the link or PIN.
+`npm run seal` talks to `https://127.0.0.1` on this PC. It refuses to seal unless:
+
+- certificate login is off (`cert_auth_enabled === false`) and several devices on one stream is off (`multi_session_enabled === false`);
+- Internet Access is online, the host is online, and no stream is running;
+- **Apps on this PC** contains only Roblox and no other launcher card is listed;
+- the sharing board has no shared stream running, and player slots 3, 4 and 5 are all `off`.
+
+It then sets slot 2 permissions (keyboard + mouse + gamepad, HID off), activates slot 2 with the Roblox app and no expiry, checks that the invite is `full` access and that the link is a public `https://` guest link on the rendezvous origin, names the slot `Player`, and reads the slot 2 row back from the sharing board (state `shared`, name `Player`, access `full`, no expiry, keyboard + mouse + gamepad, HID off, not streaming). If any check fails after activation, it deactivates slot 2 and leaves `site/src/vault.json` unchanged. Only then does it encrypt `{ schema: 2, playUrl, pin }` with `VAULT_PASSWORD`. The password comes from the environment only and is never written to disk. The sealer never prints the link or PIN.
 
 **Each run revokes the previous link and PIN** (slot 2 is activated again, which replaces the invitation) and mints a new pair. Commit the changed `site/src/vault.json` and push to `main` so GitHub Pages redeploys. The old site copy still shows the old encrypted link until the deploy finishes, but that link and PIN no longer work on the host as soon as `npm run seal` succeeds.
 
@@ -79,8 +90,9 @@ To cut off a visitor right now, deactivate the slot 2 invitation in MoonlightWeb
 - GitHub Pages is static, so the password gate runs in the visitor's browser and the encrypted vault is public. Someone who downloads the site files can try password guesses offline; Argon2id with 128 MiB and 5 iterations makes each guess expensive, and the vault reveals nothing without the password. Use a strong, unique site password.
 - Real access is enforced by MoonlightWeb on the host PC and by the guard, not by the site. The guest link and PIN alone allow only the bound Roblox app on the virtual display, through a cookie-bound guest session. The guest cookie cannot read `/api/hosts`, `/api/host-apps` or admin routes. Wrong PINs are rejected and rate-limited by MoonlightWeb.
 - **One browser per invitation.** The first browser that enters the PIN binds the invitation. Clearing site data, using a private window, changing browsers, or opening the link on another device requires a fresh invitation: run `npm run seal` and redeploy.
-- **Do not start a local stream on this host while the invitation is live.** If a stream is already running on the host when the guest arrives, MoonlightWeb joins the guest to that running stream instead of starting Roblox. Stop local streams before sharing, and do not open Display 1 or the virtual display card in a browser while a guest link is active.
-- **One keyboard focus.** Windows has one keyboard focus for the whole session. If you click a window on your physical screen while a guest plays, remote keys that arrive while your window is focused are dropped (never delivered to your window) until the guest clicks Roblox or the stream again. Remote mouse clicks land on the virtual display only. If the owner physically presses Windows key or Alt+Tab, the guard does not block it; the Start menu can appear on the virtual display (it is primary during a stream), but the guard takes the display back from it.
+- **Do not start a local stream on this host while the invitation is live.** MoonlightWeb lets an invited guest join a stream that is already running on the bound host, and its guest join path is not controlled by `multi_session_enabled`. If the owner starts a stream of another app or the desktop on this PC and the guest joins it, the guest is attached to that stream until the guard's share watchdog revokes the invitation after about 8 seconds. During those seconds the guest can see that stream. To recover, run `npm run seal` and redeploy. Stop local streams before sharing, and do not open Display 1 or the virtual display card in a browser while a guest link is active.
+- **One keyboard focus.** Windows has one keyboard focus for the whole session. If you click a window on your physical screen while a guest plays, remote keys and remote mouse presses that would land on your windows are dropped (never delivered to your windows) until focus returns to Roblox. Remote keys reach only Roblox or the guard cover. If the owner physically presses Windows key or Alt+Tab, the guard does not block it; the Start menu or other window can appear on the virtual display (it is primary during a stream), but the guard takes the display back, minimizes app windows there, and ignores remote clicks aimed at it.
+- The guard is a user-mode program in the signed-in desktop session. It is not a Windows service, and it does not stop the owner from using the PC. It cannot protect a stream that does not use the Roblox virtual display beyond revoking the invitation within about 8 seconds. It cannot stop an administrator-level process from changing it.
 - If the owner wants to stream the virtual display itself (the "MoonlightWeb Virtual Display" card) instead of Roblox, the guard's cover appears on that stream; stop the guard first.
 - An old MoonlightWeb certificate or session from before this setup is no longer valid. The repository contains only ciphertext; never commit the site password, the PIN, the play link, or `%APPDATA%\MoonlightWeb` contents.
 

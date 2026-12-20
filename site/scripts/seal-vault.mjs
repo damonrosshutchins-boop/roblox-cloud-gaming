@@ -9,6 +9,16 @@
  * expiry. Running this again revokes the previous invitation and mints a new
  * one, so re-seal and redeploy after every run.
  *
+ * Before sealing, this script checks the host:
+ *  - Certificate login is off (cert_auth_enabled: false).
+ *  - Several devices on one stream is off (multi_session_enabled: false).
+ *  - Internet Access is online, the host is online and idle.
+ *  - Apps on this PC lists only Roblox, and no other launcher card is listed.
+ *  - No other player slot (3-5) is active.
+ * After activating slot 2, it reads the row back (state shared, name Player,
+ * access level full, no expiry, keyboard + mouse + gamepad, HID off). If any
+ * check fails after activation, it deactivates slot 2 and writes nothing.
+ *
  * The site password is read from VAULT_PASSWORD and is never written to disk.
  */
 import { randomBytes, webcrypto } from 'node:crypto';
@@ -96,6 +106,35 @@ function b64(bytes) {
   return Buffer.from(bytes).toString('base64');
 }
 
+function slotRow(share, what) {
+  const slots = Array.isArray(share.slots) ? share.slots : [];
+  const row = slots.find((s) => s && s.slot === SHARE_SLOT);
+  if (!row) throw new Error(`${what} did not include player slot ${SHARE_SLOT}.`);
+  return row;
+}
+
+function checkSlotRow(row, what) {
+  if (row.state !== 'shared') {
+    throw new Error(`${what}: player slot ${SHARE_SLOT} is not shared (state: ${row.state}).`);
+  }
+  if (row.access_level !== 'full') {
+    throw new Error(`${what}: unexpected guest access level (${row.access_level}).`);
+  }
+  if (row.ttl_secs !== 0) {
+    throw new Error(`${what}: the invitation has an expiry (${row.ttl_secs} s).`);
+  }
+  if (row.name !== 'Player') {
+    throw new Error(`${what}: the guest slot is not named Player.`);
+  }
+  const p = row.permissions || {};
+  if (p.gamepad !== true || p.keyboardMouse !== true || p.hid !== false) {
+    throw new Error(`${what}: guest permissions are not keyboard + mouse + gamepad, HID off.`);
+  }
+  if (row.streaming === true) {
+    throw new Error(`${what}: the guest slot is streaming.`);
+  }
+}
+
 async function main() {
   const tokenRes = await localRequest('GET', '/api/admin/token');
   const adminKey = jsonOrThrow(tokenRes, 'Getting the local admin token').token;
@@ -103,6 +142,21 @@ async function main() {
     throw new Error('The host returned no admin token.');
   }
   const adminHeaders = { 'X-MW-Admin-Key': adminKey };
+
+  const auth = jsonOrThrow(
+    await localRequest('GET', '/api/auth/status'),
+    'Reading login settings',
+  );
+  if (auth.cert_auth_enabled !== false) {
+    throw new Error(
+      'Certificate login is on. Set cert_auth_enabled to false in server.json, restart MoonlightWeb, then seal.',
+    );
+  }
+  if (auth.multi_session !== false) {
+    throw new Error(
+      'Several devices on one stream is on. Set multi_session_enabled to false in server.json, restart MoonlightWeb, then seal.',
+    );
+  }
 
   const internet = jsonOrThrow(
     await localRequest('GET', '/api/internet/status'),
@@ -177,6 +231,18 @@ async function main() {
   if (Number(share.streaming) > 0) {
     throw new Error('A shared stream is running. Stop it before sealing.');
   }
+  const otherSlots = (Array.isArray(share.slots) ? share.slots : []).filter(
+    (s) => s && s.slot !== SHARE_SLOT,
+  );
+  if (otherSlots.length < 3) {
+    throw new Error('The sharing board did not list the other player slots.');
+  }
+  const activeOthers = otherSlots.filter((s) => s.state !== 'off');
+  if (activeOthers.length > 0) {
+    throw new Error(
+      `Player slot(s) ${activeOthers.map((s) => s.slot).join(', ')} are still active. Close them before sealing.`,
+    );
+  }
 
   // Permissions are recorded on the slot first: the invitation is minted with
   // them. Opening the slot again revokes the previous link and PIN.
@@ -186,115 +252,139 @@ async function main() {
     }),
     'Setting guest permissions',
   );
-  const invite = jsonOrThrow(
-    await localRequest('POST', `/api/share/slots/${SHARE_SLOT}/activate`, {
-      body: { host_uuid: host.uuid, app_id: appId, ttl_secs: 0 },
-    }),
-    'Creating the Roblox invitation',
-  );
 
-  const playUrl = invite?.url;
-  const pin = invite?.pin;
-  if (invite?.reach !== 'public' || invite?.local_only === true) {
-    throw new Error(
-      'MoonlightWeb made a local-only link. Check that Internet Access is online, then try again.',
-    );
-  }
-  if (typeof playUrl !== 'string' || playUrl.length > 2048) {
-    throw new Error('The host returned an unexpected play link.');
-  }
-  let parsed;
+  let activated = false;
   try {
-    parsed = new URL(playUrl);
-  } catch {
-    throw new Error('The host returned an unexpected play link.');
-  }
-  if (
-    parsed.protocol !== 'https:' ||
-    parsed.origin !== remoteOrigin ||
-    !/^#t=[A-Za-z0-9_-]{20,}$/.test(parsed.hash)
-  ) {
-    throw new Error('The play link is not a public MoonlightWeb guest link.');
-  }
-  if (typeof pin !== 'string' || !/^[0-9]{6}$/.test(pin)) {
-    throw new Error('The host returned an unexpected guest PIN.');
-  }
-  if (invite?.access_level && invite.access_level !== 'full') {
-    throw new Error(`Unexpected guest access level: ${invite.access_level}`);
-  }
+    const invite = jsonOrThrow(
+      await localRequest('POST', `/api/share/slots/${SHARE_SLOT}/activate`, {
+        body: { host_uuid: host.uuid, app_id: appId, ttl_secs: 0 },
+      }),
+      'Creating the Roblox invitation',
+    );
+    activated = true;
 
-  jsonOrThrow(
-    await localRequest('POST', `/api/share/slots/${SHARE_SLOT}/name`, {
-      body: { name: 'Player' },
-    }),
-    'Naming the guest slot',
-  );
+    const playUrl = invite?.url;
+    const pin = invite?.pin;
+    if (invite?.reach !== 'public' || invite?.local_only === true) {
+      throw new Error(
+        'MoonlightWeb made a local-only link. Check that Internet Access is online, then try again.',
+      );
+    }
+    if (typeof playUrl !== 'string' || playUrl.length > 2048) {
+      throw new Error('The host returned an unexpected play link.');
+    }
+    let parsed;
+    try {
+      parsed = new URL(playUrl);
+    } catch {
+      throw new Error('The host returned an unexpected play link.');
+    }
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.origin !== remoteOrigin ||
+      !/^#t=[A-Za-z0-9_-]{20,}$/.test(parsed.hash)
+    ) {
+      throw new Error('The play link is not a public MoonlightWeb guest link.');
+    }
+    if (typeof pin !== 'string' || !/^[0-9]{6}$/.test(pin)) {
+      throw new Error('The host returned an unexpected guest PIN.');
+    }
+    if (invite?.access_level !== 'full') {
+      throw new Error(`Unexpected guest access level: ${invite.access_level}`);
+    }
 
-  const payload = {
-    schema: 2,
-    title: 'Roblox Cloud Play',
-    playUrl,
-    pin,
-  };
+    jsonOrThrow(
+      await localRequest('POST', `/api/share/slots/${SHARE_SLOT}/name`, {
+        body: { name: 'Player' },
+      }),
+      'Naming the guest slot',
+    );
 
-  const salt = randomBytes(16);
-  const iv = randomBytes(12);
-  const saltB64 = b64(salt);
-  const ivB64 = b64(iv);
+    const after = jsonOrThrow(
+      await localRequest('GET', `/api/share/status?host=${encodeURIComponent(host.uuid)}`),
+      'Reading back the invitation',
+    );
+    checkSlotRow(slotRow(after, 'The sharing board'), 'Invitation read-back failed');
 
-  const vault = {
-    version: VAULT_VERSION,
-    kdf: {
-      algorithm: 'argon2id',
-      memoryKiB: KDF_PARAMS.memoryKiB,
-      iterations: KDF_PARAMS.iterations,
-      parallelism: KDF_PARAMS.parallelism,
-      hashLength: KDF_PARAMS.hashLength,
-      salt: saltB64,
-    },
-    cipher: {
-      algorithm: 'AES-256-GCM',
-      iv: ivB64,
-      ciphertext: '',
-    },
-  };
+    const payload = {
+      schema: 2,
+      title: 'Roblox Cloud Play',
+      playUrl,
+      pin,
+    };
 
-  const keyBytes = await argon2id({
-    password: PASSWORD,
-    salt,
-    parallelism: KDF_PARAMS.parallelism,
-    iterations: KDF_PARAMS.iterations,
-    memorySize: KDF_PARAMS.memoryKiB,
-    hashLength: KDF_PARAMS.hashLength,
-    outputType: 'binary',
-  });
+    const salt = randomBytes(16);
+    const iv = randomBytes(12);
+    const saltB64 = b64(salt);
+    const ivB64 = b64(iv);
 
-  const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['encrypt']);
-  const plaintext = new TextEncoder().encode(JSON.stringify(payload));
-  const sealed = new Uint8Array(
-    await crypto.subtle.encrypt(
-      {
-        name: 'AES-GCM',
-        iv,
-        additionalData: aadFor(vault),
-        tagLength: 128,
+    const vault = {
+      version: VAULT_VERSION,
+      kdf: {
+        algorithm: 'argon2id',
+        memoryKiB: KDF_PARAMS.memoryKiB,
+        iterations: KDF_PARAMS.iterations,
+        parallelism: KDF_PARAMS.parallelism,
+        hashLength: KDF_PARAMS.hashLength,
+        salt: saltB64,
       },
-      key,
-      plaintext,
-    ),
-  );
-  vault.cipher.ciphertext = b64(sealed);
+      cipher: {
+        algorithm: 'AES-256-GCM',
+        iv: ivB64,
+        ciphertext: '',
+      },
+    };
 
-  await writeFile(vaultPath, `${JSON.stringify(vault, null, 2)}\n`, { mode: 0o644 });
-  await chmod(vaultPath, 0o644);
+    const keyBytes = await argon2id({
+      password: PASSWORD,
+      salt,
+      parallelism: KDF_PARAMS.parallelism,
+      iterations: KDF_PARAMS.iterations,
+      memorySize: KDF_PARAMS.memoryKiB,
+      hashLength: KDF_PARAMS.hashLength,
+      outputType: 'binary',
+    });
 
-  console.log(`Sealed vault written to ${vaultPath}`);
-  console.log(`Argon2id: ${KDF_PARAMS.memoryKiB} KiB, ${KDF_PARAMS.iterations} iterations, ${KDF_PARAMS.parallelism} lane(s)`);
-  console.log(
-    `Guest invitation: slot ${SHARE_SLOT}, Roblox only, keyboard + mouse + gamepad, no expiry.`,
-  );
-  console.log(`Play link origin: ${remoteOrigin} (identifier and token encrypted)`);
-  console.log('PIN: encrypted. Password: not stored.');
+    const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['encrypt']);
+    const plaintext = new TextEncoder().encode(JSON.stringify(payload));
+    const sealed = new Uint8Array(
+      await crypto.subtle.encrypt(
+        {
+          name: 'AES-GCM',
+          iv,
+          additionalData: aadFor(vault),
+          tagLength: 128,
+        },
+        key,
+        plaintext,
+      ),
+    );
+    vault.cipher.ciphertext = b64(sealed);
+
+    await writeFile(vaultPath, `${JSON.stringify(vault, null, 2)}\n`, { mode: 0o644 });
+    await chmod(vaultPath, 0o644);
+
+    console.log(`Sealed vault written to ${vaultPath}`);
+    console.log(`Argon2id: ${KDF_PARAMS.memoryKiB} KiB, ${KDF_PARAMS.iterations} iterations, ${KDF_PARAMS.parallelism} lane(s)`);
+    console.log(
+      `Guest invitation: slot ${SHARE_SLOT}, Roblox only, keyboard + mouse + gamepad, no expiry.`,
+    );
+    console.log('Host checks: certificate login off, several devices on one stream off, other slots off.');
+    console.log(`Play link origin: ${remoteOrigin} (identifier and token encrypted)`);
+    console.log('PIN: encrypted. Password: not stored.');
+  } catch (err) {
+    if (activated) {
+      try {
+        await localRequest('POST', `/api/share/slots/${SHARE_SLOT}/deactivate`);
+        console.error(`Seal failed after activation: ${err.message}. Slot ${SHARE_SLOT} was deactivated.`);
+      } catch {
+        console.error(
+          `Seal failed after activation: ${err.message}. Deactivate slot ${SHARE_SLOT} in MoonlightWeb Admin.`,
+        );
+      }
+    }
+    throw err;
+  }
 }
 
 main().catch((err) => {
