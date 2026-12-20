@@ -8,12 +8,14 @@ Streams Roblox from this Windows PC to one remote browser. A static GitHub Pages
 Browser on GitHub Pages
   └─ password → Argon2id → AES-256-GCM unlock
        └─ private play link + 6-digit PIN
-            └─ MoonlightWeb guest invitation (HTTPS + WebRTC)
-                 └─ Roblox host app on the virtual display (Roblox only, one browser)
+            └─ embedded player frame on the same GitHub Pages origin
+                 └─ MoonlightWeb guest client (service-worker bridge → HTTPS signalling + WebRTC tunnel)
+                      └─ Roblox host app on the virtual display (Roblox only, one browser)
 ```
 
 - **Host:** MoonlightWeb 0.5.1 on this PC. It captures and encodes the PC on the RTX 4050 and streams directly to the browser over WebRTC.
 - **Gate:** `site/` is a static Vite site. The play link (link + `#t=` token) and its 6-digit PIN are stored only as ciphertext in `site/src/vault.json` (payload schema 2). Argon2id (128 MiB, 5 iterations, 1 lane) derives the key; AES-256-GCM with a random salt, random IV and authenticated metadata seals the vault. The KDF settings and metadata format live in `site/src/vault-format.js`, shared by the browser and the sealer. The site password is never stored in the repository or built site.
+- **Embedded player:** **Open player** shows the MoonlightWeb guest page in a full-screen frame on the same GitHub Pages origin, so the address bar stays on the site and no `workers.dev` page is embedded. The frame loads a same-site copy of MoonlightWeb's web client from `site/public/mw/` (served by GitHub Pages). A service worker scoped to `/mw/` (`site/scripts/mw-bridge-sw.js`) hands the client's `/api/` and `/version.json` requests to the page, which carries them over the MoonlightWeb WebRTC tunnel. Signalling and STUN use `stream.moonlightweb.top`; video and input stay peer-to-peer. Scramjet-style page proxying cannot carry this page because MoonlightWeb's bootstrap needs its own service worker at the origin root. If the host PC does not answer, the frame shows a small reconnecting page and tries again every 5 seconds. The client files are copied and adjusted by `site/scripts/sync-mw-mirror.mjs` (GPLv3; notice in `site/public/mw/NOTICE.md`).
 - **Guest invitation:** `npm run seal` mints a MoonlightWeb invitation on player slot 2. The invitation is bound to the **Roblox** host app card (id 2002, virtual display), grants keyboard + mouse + gamepad control (HID passthrough off), has no expiry, and works for one browser: the first browser that enters the PIN gets a guest cookie tied to the invitation. The visitor never signs in to MoonlightWeb, never sees the host app list, and cannot call host or admin APIs with the guest cookie. Joining starts Roblox automatically (cold start) on the MoonlightWeb virtual display.
 - **Roblox guard:** `host/roblox-guard.cs` is a small resident desktop program. It starts at logon and waits idle. While MoonlightWeb's virtual display ("VDD by MTT", device `MTT1337`) is active, the guard:
   - covers the virtual display with "Starting Roblox..." until the Roblox window appears;
@@ -30,11 +32,24 @@ Browser on GitHub Pages
 
 1. Open the GitHub Pages URL.
 2. Enter the site password.
-3. Click **Open play link** (or **Copy link**) and use the browser you will play in. The link is tied to one browser, so do not share it.
-4. When the MoonlightWeb page asks for the PIN, type the 6-digit PIN shown on the site (or click **Copy PIN**).
+3. Click **Open player**. The guest page opens inside this page, on the same site. Use **Copy link** only if you need the link in another browser; it is tied to one browser, so do not share it.
+4. When the guest page asks for the PIN, type the 6-digit PIN shown on the site (or click **Copy PIN**).
 5. Press **Start and join**. Roblox opens on the host's virtual display. Pick a game and play.
+6. Click **Close player** above the frame to end the stream and return to the site card.
 
-The unlocked tab shows the PIN until you press **Lock now**, reload, leave the page, or stay idle for 10 minutes. The unlock is held only in that tab's memory.
+The unlocked tab shows the PIN until you press **Lock now**, reload, leave the page, or stay idle for 10 minutes. Auto-lock pauses while the player is open and starts again after you close it. The unlock is held only in that tab's memory.
+
+## Update the embedded MoonlightWeb client
+
+The player mirror in `site/public/mw/` is generated from the MoonlightWeb frontend installed on this PC (`C:\Program Files\MoonlightWeb\frontend`) plus the published transport files at `https://stream.moonlightweb.top/v1/` (`tunnel.js` and `pairing.js`). When MoonlightWeb is updated, regenerate the mirror, check the diff, and push:
+
+```bash
+cd site
+node scripts/sync-mw-mirror.mjs
+npm run build
+```
+
+Set `MW_FRONTEND` to another path if the frontend is installed elsewhere. The script keeps MoonlightWeb's GPLv3 notices, checks the rewrites it made, and writes `site/public/mw/NOTICE.md` with the source hashes. The mirror contains no play link, token, PIN, or host identifier. If MoonlightWeb's rendezvous host changes, update `RENDEZVOUS_ORIGIN`/`RENDEZVOUS_HOST` in `site/scripts/sync-mw-mirror.mjs` and `site/scripts/mw-bridge-sw.js`, then regenerate the mirror and rebuild the site.
 
 ## Host setup on this PC
 
@@ -117,7 +132,10 @@ host/launch-roblox.cmd        Stable Roblox launcher; starts the guard, then Rob
 host/roblox-guard.cs          Resident desktop guard for virtual-display streams
 site/
   scripts/seal-vault.mjs      Mint slot-2 Roblox guest invitation and seal the vault
-  src/main.js                 Password gate, auto-lock, play link + PIN UI
+  scripts/sync-mw-mirror.mjs  Rebuild site/public/mw from the installed MoonlightWeb client
+  scripts/mw-bridge-sw.js     Service worker that relays /mw/api/ calls to the page tunnel
+  public/mw/                  Same-site MoonlightWeb guest client mirror (generated, GPLv3)
+  src/main.js                 Password gate, auto-lock, embedded player frame, play link + PIN UI
   src/vault-format.js         Shared KDF settings and authenticated metadata
   src/kdf.worker.js           Argon2id key derivation in a Web Worker
   src/style.css               Site styles

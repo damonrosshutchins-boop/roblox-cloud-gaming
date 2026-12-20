@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <script>globalThis.__MWB = new URL('./', location.href).pathname;</script>
+        <meta charset="UTF-8" />
+        <meta
+            name="viewport"
+            content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+        />
+        <title>MoonlightWeb</title>
+        <!-- Somebody's own machine, never a page to be found: whether it is
+             reached on its LAN address or on a public name, nothing here is for a
+             search engine or a crawler. Only the marketing site is indexed. -->
+        <meta name="robots" content="noindex, nofollow" />
+        <!-- PWA: standalone launch from home screen = true fullscreen (hides the
+         browser chrome on iOS, which blocks the Fullscreen API on canvas). -->
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+        <meta name="apple-mobile-web-app-title" content="MoonlightWeb" />
+        <meta name="mobile-web-app-capable" content="yes" />
+        <meta name="theme-color" content="#05080b" />
+        <!-- The first file the page asks for, and owing nothing to the module
+             graph: if a file of it never arrives, it reloads once, then says so
+             (js/bootWatch.js). First, because a browser opens at most six
+             connections to a host: once six files hang, every later request
+             waits behind them, and a watchdog asked for last never arrives. -->
+        <script async src="./js/bootWatch.js?v=mirror1"></script>
+        <link rel="manifest" href="./manifest.webmanifest" />
+        <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png" />
+        <!-- Cyberpunk-style display + mono fonts, served from this machine.
+             They came from fonts.googleapis.com until the introduction server
+             existed: an invited player reaching their host through it would
+             have told Google their address before the page had drawn anything.
+             See css/fonts.css. Graceful fallback to the system stack as before. -->
+        <link rel="stylesheet" href="./css/fonts.css?v=mirror1" />
+        <!-- Design system: tokens → base → layout → components → views → stream.
+             ?v=mirror1 is replaced by the running app version server-side
+             (StaticFileHandler), so every release busts the stylesheet cache with
+             no manual bump.
+
+             Every path here is root-absolute on purpose: this same shell is
+             served for frontend routes at any depth (the SPA fallback answers
+             /admin, /p and /p/<token>), and a relative href would resolve
+             against /p/ and 404. -->
+        <link rel="stylesheet" href="./css/tokens.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/base.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/layout.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/components.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/views/hosts.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/views/apps.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/views/settings.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/views/login.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/views/admin.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/views/share.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/views/gamepad.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/stream.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/securing.css?v=mirror1" />
+        <link rel="icon" href="./assets/favicon.ico" type="image/x-icon" />
+    </head>
+    <body>
+        <div id="app">
+            <header class="app-header">
+                <h1>MoonlightWeb</h1>
+                <!-- The machine this page is talking to. Empty and hidden until
+                     the instance answers with its name (InstanceMenu), so the
+                     header never flashes a placeholder or a stale one. It turns
+                     into a dropdown by itself once this browser knows a second
+                     machine. -->
+                <div class="instance-menu" id="instance-menu" hidden></div>
+                <span class="version" hidden></span>
+                <div class="header-actions">
+                    <!-- Both entry points start hidden and are revealed by
+                         _initNavButtons() once the app knows who is looking:
+                         Settings for an authenticated user, Server Settings only
+                         for someone who can actually reach the admin page. The
+                         shell paints long before that answer arrives, so a
+                         visible default flashes buttons a guest never gets.
+                         On a phone the three are icons; wider, each carries
+                         its name (.header-btn-label). -->
+                    <!-- Buy me a coffee — from the 10th good session on
+                         (util/supportNudge.js). The logo is put in by
+                         _initNavButtons(): one copy of it, in bmcLogo.js. -->
+                    <a
+                        class="btn btn-neutral header-btn-bmc"
+                        id="btn-bmc"
+                        href="https://buymeacoffee.com/brunoocto"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        hidden
+                        title="Support MoonlightWeb"
+                        aria-label="Buy me a coffee"
+                        data-i18n-attr="title:support.tooltip, aria-label:support.action"
+                    >
+                        <span class="header-btn-bmc-logo"></span>
+                        <span class="header-btn-label header-btn-bmc-full"></span>
+                    </a>
+                    <!-- Server Settings (localhost only) -->
+                    <button
+                        class="btn-icon has-label"
+                        id="btn-admin"
+                        style="display: none"
+                        title="Server Settings"
+                        data-i18n-attr="title:header.serverSettings"
+                    >
+                        <svg
+                            width="20"
+                            height="20"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                        >
+                            <path
+                                d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"
+                            />
+                        </svg>
+                        <span class="header-btn-label" data-i18n="header.adminLabel">Admin</span>
+                    </button>
+                    <!-- Streaming Settings -->
+                    <button
+                        class="btn-icon has-label"
+                        id="btn-settings"
+                        style="display: none"
+                        title="Streaming Settings"
+                        data-i18n-attr="title:header.streamingSettings"
+                    >
+                        <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
+                            <path
+                                d="M5 4a1 1 0 00-2 0v7H2a1 1 0 000 2h1v3a1 1 0 002 0v-3h1a1 1 0 000-2H5V4z"
+                            />
+                            <path
+                                d="M12 6a1 1 0 10-2 0v5H9a1 1 0 100 2h1v3a1 1 0 102 0v-3h1a1 1 0 100-2h-1V6z"
+                            />
+                            <path
+                                d="M19 9a1 1 0 10-2 0v2h-1a1 1 0 100 2h1v3a1 1 0 102 0v-3h1a1 1 0 100-2h-1V9z"
+                            />
+                        </svg>
+                        <span class="header-btn-label" data-i18n="header.settingsLabel"
+                            >Settings</span
+                        >
+                    </button>
+                </div>
+            </header>
+
+            <main id="main-content">
+                <!-- HostListView renders here -->
+            </main>
+
+            <footer class="app-footer">
+                <span data-i18n="footer.tagline">MoonlightWeb &mdash; Game Streaming Client</span>
+            </footer>
+        </div>
+
+        <script type="module" src="./js/app.js?v=mirror1"></script>
+    </body>
+</html>

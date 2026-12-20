@@ -1,0 +1,461 @@
+/* MoonlightWeb — Admin (Server Settings) specifics:
+ * PIN display, internet-access info boxes, DNS propagation, tunnel URLs. */
+
+/* ── PIN display ───────────────────────────────────────────────────────── */
+.pin-display-area {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin: var(--space-2) 0;
+    flex-wrap: wrap;
+}
+.pin-display {
+    font-family: var(--font-mono);
+    font-size: 1.6rem;
+    font-weight: 700;
+    /* Light tracking between digits; word-spacing trims the full mono space so
+     * the gap between the two groups of 3 stays small ("123 456"). */
+    letter-spacing: 2px;
+    word-spacing: -0.35em;
+    color: var(--text-1);
+    user-select: all;
+    padding: 6px 14px;
+    background: var(--accent-soft);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--accent-ring);
+}
+.pin-consumed {
+    color: var(--text-3);
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px dashed var(--border-2);
+    letter-spacing: 4px;
+    user-select: none;
+}
+.pin-display-area .btn {
+    flex-shrink: 0;
+}
+
+/* ── Session count + tunnel URL rows (inline-style extraction) ──────────── */
+#admin-session-count {
+    font-weight: 500;
+    margin-bottom: var(--space-1);
+}
+.admin-url-row {
+    padding: 6px 0;
+    font-family: var(--font-mono);
+    /* The rendezvous and local-access rows carry a Copy button beside the
+       address; the domain row has none, and flex with a single child lays out
+       exactly as before. */
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+}
+/* One line under the address saying whether it answers right now. Prose, so it
+   leaves the monospace of the row above. */
+.admin-url-note {
+    margin: 0 0 var(--space-2);
+    font-size: var(--fs-xs);
+    color: var(--text-3);
+}
+/* The host's code: 26 characters read off a screen and typed on a remote, so
+   in the address rows' monospace, one character per cell. */
+.admin-host-code-input {
+    font-family: var(--font-mono);
+    letter-spacing: 0.08em;
+}
+.pin-consumed-hint {
+    color: var(--c-warning);
+    font-weight: 500;
+}
+
+/* ── Internet access info box ──────────────────────────────────────────── */
+.internet-info-box {
+    background: var(--c-info-soft);
+    border: 1px solid rgba(86, 182, 230, 0.2);
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+    margin-top: var(--space-3);
+    font-size: var(--fs-xs);
+    line-height: 1.55;
+    color: var(--text-2);
+}
+.internet-info-box p {
+    margin-bottom: var(--space-1);
+}
+.internet-info-box p:last-child {
+    margin-bottom: 0;
+}
+.internet-info-box code {
+    font-family: var(--font-mono);
+    background: rgba(86, 182, 230, 0.14);
+    padding: 1px 5px;
+    border-radius: 4px;
+}
+.internet-important-label {
+    color: var(--c-warning);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+.internet-info-error {
+    background: var(--c-danger-soft);
+    border-color: rgba(239, 93, 100, 0.25);
+    color: #f0a6a9;
+}
+
+/* ── Remembered devices stay signed in longer than the default (#60) ───── */
+.remember-me-risk {
+    display: grid;
+    gap: var(--space-2);
+    margin: var(--space-4) var(--space-5) var(--space-2);
+    padding: var(--space-3) var(--space-4);
+    background: var(--c-warning-soft);
+    border: 1px solid rgba(255, 182, 39, 0.45);
+    border-radius: var(--radius-md);
+}
+.remember-me-risk-label {
+    color: var(--c-warning);
+    font-size: var(--fs-xs);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+}
+.remember-me-risk-title {
+    margin: 0;
+    font-size: var(--fs-lg);
+    font-weight: 700;
+    color: var(--text-1);
+    text-wrap: balance;
+}
+.remember-me-risk p {
+    margin: 0;
+    color: var(--text-2);
+    font-size: var(--fs-sm);
+    line-height: 1.5;
+}
+.remember-me-risk code {
+    font-family: var(--font-mono);
+    background: var(--surface-1);
+    color: var(--c-warning-text);
+    padding: 1px 5px;
+    border-radius: 3px;
+}
+.remember-me-risk-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    margin-top: var(--space-1);
+}
+.remember-me-risk-ack {
+    background: var(--c-warning);
+    color: var(--surface-0);
+    font-weight: 600;
+}
+.remember-me-risk-ack:hover:not(:disabled) {
+    filter: brightness(1.08);
+}
+.remember-me-risk-note {
+    color: var(--text-3);
+    font-size: var(--fs-sm);
+}
+
+/* ── DNS propagation indicator ─────────────────────────────────────────── */
+.dns-propagating {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 10px 12px;
+    margin-top: var(--space-3);
+    background: var(--c-warning-soft);
+    border: 1px solid rgba(240, 180, 41, 0.2);
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-xs);
+    color: #f3d488;
+    line-height: 1.4;
+}
+
+/* ── Internet Access activation loader ─────────────────────────────────────
+   Stepped checklist shown while Internet Access is coming up; the backend
+   reports the live step via statusJson "phase" (polled by AdminView). */
+.internet-activation {
+    margin-top: var(--space-3);
+    padding: 12px 14px;
+    background: var(--c-info-soft, rgba(45, 212, 240, 0.08));
+    border: 1px solid rgba(45, 212, 240, 0.2);
+    border-radius: var(--radius-sm);
+}
+.internet-activation-title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    color: var(--text-1);
+    margin-bottom: var(--space-2);
+}
+.activation-steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+.activation-steps li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 3px 0;
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+}
+.activation-steps .step-dot {
+    color: var(--text-3);
+    width: 12px;
+    text-align: center;
+    flex-shrink: 0;
+}
+.activation-steps .step-check {
+    color: var(--c-success, #5ad17a);
+    width: 12px;
+    text-align: center;
+    flex-shrink: 0;
+}
+.activation-steps .step-pending {
+    color: var(--text-3);
+    opacity: 0.7;
+}
+.activation-steps .step-active {
+    color: var(--text-1);
+    font-weight: 600;
+}
+.activation-steps .step-done {
+    color: var(--text-2);
+}
+
+/* ── Tunnel URLs ───────────────────────────────────────────────────────── */
+.tunnel-url-link {
+    font-family: var(--font-mono);
+    font-size: 0.9rem;
+    color: var(--text-1);
+    text-decoration: underline;
+    word-break: break-all;
+}
+.tunnel-url-link:hover {
+    color: var(--accent-1);
+}
+.tunnel-url-disabled {
+    font-family: var(--font-mono);
+    font-size: 0.9rem;
+    color: var(--text-3);
+    opacity: 0.6;
+    word-break: break-all;
+    cursor: default;
+}
+
+/* Spinner used in DNS / pending states */
+.tunnel-spinner {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border: 2px solid rgba(240, 180, 41, 0.3);
+    border-top-color: #f3d488;
+    border-radius: 50%;
+    animation: btnSpin 0.6s linear infinite;
+    vertical-align: middle;
+    margin-right: var(--space-1);
+    flex-shrink: 0;
+}
+
+/* ── Cyberpunk "signal" loader ─────────────────────────────────────────────
+   Three pulsing neon bars shown next to a section title while the feature is
+   still coming up (yellow / cyan / magenta — CP2077 palette). The element is
+   the centre bar; ::before / ::after are the side bars. */
+.cyber-loader {
+    display: inline-block;
+    position: relative;
+    width: 3px;
+    height: 13px;
+    margin-left: var(--space-2);
+    vertical-align: middle;
+    background: var(--accent-1);
+    box-shadow: 0 0 5px var(--accent-1);
+    transform-origin: bottom;
+    animation: cyber-signal 1s ease-in-out infinite 0.15s;
+}
+.cyber-loader::before,
+.cyber-loader::after {
+    content: '';
+    position: absolute;
+    bottom: 0;
+    width: 3px;
+    height: 13px;
+    transform-origin: bottom;
+    animation: cyber-signal 1s ease-in-out infinite;
+}
+.cyber-loader::before {
+    left: -6px;
+    background: var(--neon-cyan);
+    box-shadow: 0 0 5px var(--neon-cyan);
+}
+.cyber-loader::after {
+    left: 6px;
+    background: var(--neon-magenta);
+    box-shadow: 0 0 5px var(--neon-magenta);
+    animation-delay: 0.3s;
+}
+@keyframes cyber-signal {
+    0%,
+    100% {
+        transform: scaleY(0.3);
+        opacity: 0.55;
+    }
+    50% {
+        transform: scaleY(1);
+        opacity: 1;
+    }
+}
+
+/* "Download logs" (Advanced): the button, then the bar while the archive is
+   built and fetched, then what it is doing. The bar is the update banner's. */
+.admin-logs-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+}
+
+/* Apps on this PC: one row each — the card's image at the grid's 3:4, then
+   name, command and actions; then the form, the name narrower than the
+   command, and the image picked from a button. */
+/* A part of a section with its own heading: Apps on this PC, last in the
+   MoonlightWeb Host section. Set apart by a rule, one step below the
+   section's title. */
+.admin-subsection {
+    margin-top: var(--space-5);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--border-1);
+}
+.admin-subsection-title {
+    font-size: var(--fs-md);
+    font-weight: 600;
+    margin: 0 0 var(--space-2);
+    color: var(--text-1);
+}
+.host-apps .settings-section-desc {
+    margin-bottom: var(--space-4);
+}
+.host-app-list {
+    list-style: none;
+    margin: 0 0 var(--space-3);
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+}
+.host-app-row {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--border-1);
+}
+.host-app-thumb {
+    flex: 0 0 auto;
+    width: 48px;
+    aspect-ratio: 3 / 4;
+    overflow: hidden;
+    background-color: var(--border-1);
+}
+.host-app-thumb img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.host-app-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+}
+.host-app-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-2);
+}
+.host-app-name {
+    font-weight: 600;
+}
+.host-app-badge {
+    font-size: 0.8em;
+    opacity: 0.75;
+}
+.host-app-command {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+}
+.host-app-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+}
+.host-app-add {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+}
+.host-app-add .settings-input {
+    width: auto;
+    min-width: 0;
+    flex: 1 1 14rem;
+}
+.host-app-add .host-app-name-input {
+    flex: 0 1 12rem;
+}
+.host-app-file-label {
+    max-width: 14rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.host-app-file-label.is-disabled {
+    opacity: 0.5;
+    pointer-events: none;
+}
+.host-apps-empty {
+    margin: 0 0 var(--space-3);
+}
+.host-apps-hint code {
+    font-family: var(--font-mono);
+}
+.host-apps-detected {
+    margin: var(--space-2) 0 0;
+}
+.admin-logs-progress {
+    position: relative;
+    flex: 0 0 auto;
+    width: 160px;
+    height: 4px;
+    overflow: hidden;
+    background-color: var(--border-1);
+    border-radius: 2px;
+}
+.admin-logs-progress[hidden] {
+    display: none;
+}
+.admin-logs-progress-fill {
+    display: block;
+    width: 0;
+    height: 100%;
+    background-color: var(--accent-1);
+    border-radius: 2px;
+    transition: width 0.15s linear;
+}
+.admin-logs-status:empty {
+    display: none;
+}

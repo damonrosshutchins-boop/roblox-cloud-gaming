@@ -13,7 +13,15 @@ const state = {
   unlocked: null,
   lockTimer: null,
   lastActivityAt: 0,
+  player: {
+    open: false,
+    status: 'idle',
+    message: '',
+    url: '',
+  },
 };
+
+let bridgeWorkerPromise = null;
 
 const icons = {
   pad: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 7.5h9a4.5 4.5 0 0 1 4.4 5.4l-.8 4a2.6 2.6 0 0 1-4.5 1.3L14.2 16.8H9.8l-1.4 1.4a2.6 2.6 0 0 1-4.5-1.3l-.8-4a4.5 4.5 0 0 1 4.4-5.4Z"/><path d="M8.2 10.2v4M6.2 12.2h4"/><circle cx="15.6" cy="11.2" r=".9" fill="currentColor" stroke="none"/><circle cx="17.8" cy="13.2" r=".9" fill="currentColor" stroke="none"/></svg>`,
@@ -21,7 +29,6 @@ const icons = {
   unlock: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 7.5-2"/><circle cx="12" cy="15.5" r="1.2" fill="currentColor" stroke="none"/></svg>`,
   eye: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.7"/></svg>`,
   eyeOff: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4l16 16M9.9 5.8A10.5 10.5 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-3.2 4M6.2 7.5A16 16 0 0 0 2.5 12s3.5 6.5 9.5 6.5c1.3 0 2.5-.3 3.6-.7M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>`,
-  external: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>`,
   arrow: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`,
   copy: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>`,
 };
@@ -138,6 +145,9 @@ function clearLockTimer() {
 function armLockTimer() {
   clearLockTimer();
   if (state.view !== 'unlocked') return;
+  // The player runs in its own frame, so activity inside it never reaches this
+  // page. Keep the unlocked session alive while the player is open.
+  if (state.player.open) return;
   const remaining = Math.max(0, AUTO_LOCK_MS - (Date.now() - state.lastActivityAt));
   state.lockTimer = setTimeout(() => {
     lockNow('Locked after 10 minutes of inactivity.');
@@ -151,6 +161,7 @@ function noteActivity() {
 
 function lockIfIdle() {
   if (state.view !== 'unlocked') return false;
+  if (state.player.open) return false;
   if (Date.now() - state.lastActivityAt < AUTO_LOCK_MS) return false;
   lockNow('Locked after 10 minutes of inactivity.');
   return true;
@@ -158,6 +169,7 @@ function lockIfIdle() {
 
 function lockNow(message = '') {
   clearLockTimer();
+  teardownPlayer();
   state.lastActivityAt = 0;
   if (state.unlocked) {
     state.unlocked.playUrl = '';
@@ -225,8 +237,7 @@ function lockedTemplate() {
 }
 
 function unlockedTemplate() {
-  const { playUrl, pin } = state.unlocked;
-  const safeUrl = escapeHtml(playUrl);
+  const { pin } = state.unlocked;
   const safePin = escapeHtml(pin);
   return `
     <main class="shell shell--wide">
@@ -244,10 +255,10 @@ function unlockedTemplate() {
           <li class="step">
             <span class="step-num">1</span>
             <div class="step-body">
-              <h2>Open your play link</h2>
-              <p>Use the browser you will play in. The link is tied to one browser, so do not share it.</p>
+              <h2>Open the player</h2>
+              <p>The stream opens inside this page, so the address bar stays on this site. The link is tied to one browser, so do not share it.</p>
               <div class="btn-row">
-                <a class="btn btn-primary" id="open-stream" href="${safeUrl}" target="_blank" rel="noopener noreferrer">${icons.unlock}<span>Open play link</span>${icons.external}</a>
+                <button class="btn btn-primary" id="open-stream" type="button">${icons.unlock}<span>Open player</span></button>
                 <button class="btn btn-ghost btn-small" id="copy-link" type="button">${icons.copy}<span>Copy link</span></button>
               </div>
             </div>
@@ -318,9 +329,148 @@ function bindEvents() {
   document.querySelector('#copy-pin')?.addEventListener('click', copyPin);
   document.querySelector('#lock-btn')?.addEventListener('click', () => lockNow('Locked. Enter the password to unlock again.'));
   document.querySelector('#open-stream')?.addEventListener('click', () => {
-    noteActivity();
-    setNotice('Opening the guest page in a new tab…');
+    openPlayer();
   });
+}
+
+function parsePlayLink(playUrl) {
+  try {
+    const url = new URL(playUrl);
+    const hostId = url.pathname.replace(/^\/+|\/+$/g, '');
+    const token = new URLSearchParams(url.hash.replace(/^#/, '')).get('t') || '';
+    if (!/^[0-9a-z]{26}$/.test(hostId) || !/^[A-Za-z0-9_-]{20,}$/.test(token)) return null;
+    return { hostId, token };
+  } catch {
+    return null;
+  }
+}
+
+async function waitForWorkerActivation(registration) {
+  if (registration.active) return registration.active;
+  const worker = registration.installing || registration.waiting;
+  if (!worker) throw new Error('The player service worker did not start.');
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('The player service worker did not activate.')), 15000);
+    const check = () => {
+      if (worker.state === 'activated') {
+        clearTimeout(timer);
+        resolve();
+      } else if (worker.state === 'redundant') {
+        clearTimeout(timer);
+        reject(new Error('The player service worker failed to install.'));
+      }
+    };
+    worker.addEventListener('statechange', check);
+    check();
+  });
+  return registration.active || worker;
+}
+
+function ensureBridgeWorker() {
+  if (!('serviceWorker' in navigator)) {
+    return Promise.reject(new Error('This browser cannot run the embedded player.'));
+  }
+  if (!bridgeWorkerPromise) {
+    bridgeWorkerPromise = (async () => {
+      const registration = await navigator.serviceWorker.register(new URL('mw/sw.js', document.baseURI).href, {
+        scope: new URL('mw/', document.baseURI).href,
+        updateViaCache: 'none',
+      });
+      await waitForWorkerActivation(registration);
+      return registration;
+    })().catch((error) => {
+      bridgeWorkerPromise = null;
+      throw error;
+    });
+  }
+  return bridgeWorkerPromise;
+}
+
+function teardownPlayer() {
+  state.player.open = false;
+  state.player.status = 'idle';
+  state.player.message = '';
+  state.player.url = '';
+  document.querySelector('#player-layer')?.remove();
+  document.body.classList.remove('player-open');
+}
+
+function closePlayer() {
+  if (!state.player.open) return;
+  teardownPlayer();
+  if (state.view === 'unlocked') {
+    state.lastActivityAt = Date.now();
+    armLockTimer();
+    setNotice('Player closed. Auto-locks after 10 min of inactivity.');
+  }
+}
+
+function renderPlayerLayer() {
+  let layer = document.querySelector('#player-layer');
+  if (!state.player.open) {
+    layer?.remove();
+    document.body.classList.remove('player-open');
+    return;
+  }
+  if (!layer) {
+    layer = document.createElement('div');
+    layer.id = 'player-layer';
+    layer.className = 'player-layer';
+    layer.setAttribute('role', 'dialog');
+    layer.setAttribute('aria-modal', 'true');
+    layer.setAttribute('aria-label', 'Cloud player');
+    document.body.appendChild(layer);
+  }
+  document.body.classList.add('player-open');
+  const statusText = state.player.status === 'error' ? escapeHtml(state.player.message) : state.player.status === 'ready' ? 'Embedded player · staying on this site' : 'Starting embedded player…';
+  layer.innerHTML = `
+    <div class="player-bar">
+      ${brandMark()}
+      <div class="player-bar-actions">
+        <span class="player-state" role="status">${statusText}</span>
+        <button class="btn btn-ghost btn-small" id="close-player" type="button">Close player</button>
+      </div>
+    </div>
+    <div class="player-stage">
+      ${
+        state.player.status === 'ready'
+          ? `<iframe id="player-frame" class="player-frame" title="MoonlightWeb guest player" src="${escapeHtml(state.player.url)}" allow="fullscreen; autoplay; encrypted-media; picture-in-picture; microphone; camera"></iframe>`
+          : `<div class="player-loading${state.player.status === 'error' ? ' is-error' : ''}">${state.player.status === 'error' ? statusText : '<span class="spinner" aria-hidden="true"></span><span>Starting embedded player…</span>'}</div>`
+      }
+    </div>
+  `;
+  layer.querySelector('#close-player')?.addEventListener('click', closePlayer);
+}
+
+async function openPlayer() {
+  if (!state.unlocked || state.player.open) return;
+  noteActivity();
+  const link = parsePlayLink(state.unlocked.playUrl);
+  if (!link) {
+    setNotice('The play link is invalid. Re-seal the vault.');
+    return;
+  }
+  state.player.open = true;
+  state.player.status = 'loading';
+  state.player.message = '';
+  state.player.url = '';
+  clearLockTimer();
+  renderPlayerLayer();
+  try {
+    await ensureBridgeWorker();
+    if (!state.player.open) return;
+    const frameUrl = new URL('mw/', document.baseURI);
+    frameUrl.hash = `${link.hostId}&t=${link.token}`;
+    state.player.url = frameUrl.href;
+    state.player.status = 'ready';
+    renderPlayerLayer();
+    setNotice('Player open · auto-lock paused until you close it');
+  } catch (error) {
+    if (!state.player.open) return;
+    state.player.status = 'error';
+    state.player.message = error?.message || 'The embedded player could not start.';
+    renderPlayerLayer();
+  }
 }
 
 async function handleUnlock(event) {
@@ -373,7 +523,7 @@ async function copyLink() {
     await navigator.clipboard.writeText(state.unlocked.playUrl);
     setNotice('Play link copied.');
   } catch {
-    setNotice('Copy did not work here. Use Open play link instead.');
+    setNotice('Copy did not work here. Use Open player instead.');
   }
 }
 

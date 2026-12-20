@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="robots" content="noindex, nofollow" />
+<title>MoonlightWeb — reconnecting</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    color: #e8eaf2;
+    font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+    background: radial-gradient(ellipse at 50% 0%, #101827 0%, #05080b 62%);
+    text-align: center;
+  }
+  main { max-width: 460px; }
+  h1 { margin: 0 0 12px; font-size: 22px; letter-spacing: 0.02em; }
+  p { margin: 0 0 10px; color: #9aa3b5; font-size: 15px; line-height: 1.55; }
+  #countdown { color: #d7dbe8; }
+  button {
+    margin-top: 14px;
+    padding: 12px 22px;
+    color: #05080b;
+    font: inherit;
+    font-weight: 700;
+    background: #f5d90a;
+    border: 0;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  button:hover { filter: brightness(1.08); }
+</style>
+</head>
+<body>
+<main>
+  <h1>The host PC did not answer</h1>
+  <p>Check that the host PC is on and connected to the internet. If the link is old, seal the vault again on the site.</p>
+  <p id="countdown" role="status">Trying again in 5 s…</p>
+  <button id="retry" type="button">Try again now</button>
+</main>
+<script>
+(function () {
+  var target = 'index.html?r=' + Date.now() + location.hash;
+  var left = 5;
+  var out = document.getElementById('countdown');
+  function go() { location.replace(target); }
+  document.getElementById('retry').addEventListener('click', go);
+  setInterval(function () {
+    left -= 1;
+    if (left <= 0) { go(); return; }
+    out.textContent = 'Trying again in ' + left + ' s…';
+  }, 1000);
+  window.addEventListener('pageshow', function (event) { if (event.persisted) location.reload(); });
+})();
+</script>
+</body>
+</html>

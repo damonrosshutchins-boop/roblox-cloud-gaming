@@ -1,0 +1,308 @@
+/* MoonlightWeb — Settings + Admin shared chrome (sections, headers) */
+
+.settings-view,
+.admin-view {
+    width: 100%;
+}
+
+/* The page's title and its ✕ never scroll away: the way out of a long page
+   stays one click (or, on a TV, one Back that never reaches the page) away.
+   Over the first pixels of scroll the row slides up by --vh-lift, an opaque
+   band fades in behind it and a hairline in the app header's colour grows from
+   the centre. ViewHeaderScroll.js publishes the progress (--vh-p, --vh-pg) on
+   the scroller. A sticky inset counts from the scroller's padding edge, so
+   top: 0 is exactly where the title sits at rest; --vh-pad is that padding
+   (#main-content's, layout.css), which the band covers up to the app header. */
+.settings-header,
+.admin-header {
+    --vh-pad: var(--space-6);
+    --vh-lift: 18px;
+    --vh-gap: 6px; /* title row → hairline */
+    --vh-band: rgba(7, 11, 15, 0.94);
+    position: sticky;
+    top: calc(-1 * var(--vh-lift) * var(--vh-p, 0));
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: var(--space-5);
+}
+/* The band: the whole width of the scroller (100vw, clipped by its
+   overflow-x), no blur, a short fade at its foot so the hairline stays the
+   only edge. */
+.settings-header::before,
+.admin-header::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    top: calc(-1 * (var(--vh-pad) - var(--vh-lift) * var(--vh-p, 0)));
+    bottom: calc(-1 * var(--vh-gap));
+    left: 50%;
+    width: 100vw;
+    transform: translateX(-50%);
+    background: var(--vh-band);
+    -webkit-mask-image: linear-gradient(#000 calc(100% - 4px), transparent);
+    mask-image: linear-gradient(#000 calc(100% - 4px), transparent);
+    opacity: var(--vh-pg, 0);
+    pointer-events: none;
+}
+.settings-header::after,
+.admin-header::after {
+    content: '';
+    position: absolute;
+    bottom: calc(-1 * var(--vh-gap));
+    left: 50%;
+    width: 90vw;
+    height: 1px;
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        var(--border-1) 22%,
+        var(--border-1) 78%,
+        transparent 100%
+    );
+    transform: translateX(-50%) scaleX(var(--vh-p, 0));
+    pointer-events: none;
+}
+/* Whatever keyboard focus scrolls to lands below the band, not under it. */
+#main-content:has(.settings-header, .admin-header) {
+    scroll-padding-top: 72px;
+}
+@media (max-width: 600px) {
+    .settings-header,
+    .admin-header {
+        --vh-pad: var(--space-3);
+        --vh-lift: 8px;
+    }
+    /* Edge to edge, with a shorter fade. */
+    .settings-header::after,
+    .admin-header::after {
+        width: 100vw;
+        background: linear-gradient(
+            90deg,
+            transparent 0%,
+            var(--border-1) 14%,
+            var(--border-1) 86%,
+            transparent 100%
+        );
+    }
+}
+/* On a TV the document scrolls (layout.css): the title sticks under the app
+   header instead, from where it sits at rest. */
+html.remote-nav .settings-header,
+html.remote-nav .admin-header {
+    top: calc(var(--app-header-h, 64px) + var(--vh-pad) - var(--vh-lift) * var(--vh-p, 0));
+}
+html.remote-nav:has(.settings-header, .admin-header) {
+    scroll-padding-top: calc(var(--app-header-h, 64px) + 88px);
+}
+/* Simple | Advanced, beside the close button (viewMode.js). */
+.view-mode-switch {
+    display: flex;
+    gap: var(--space-1);
+    margin-left: auto;
+    margin-right: var(--space-3);
+}
+/* Simple: the rows the page lists as advanced are not shown. */
+.mw-simple [data-mw-adv] {
+    display: none !important;
+}
+.settings-header h2,
+.admin-header h2 {
+    font-size: var(--fs-xl);
+    font-weight: 700;
+}
+/* The version beside the title, on a phone only: there the app header has no
+   room for its own badge (layout.css), and these are the pages where one looks
+   for it (ui/titleVersion.js). Wider, the header shows it. */
+.title-version {
+    display: none;
+    margin-left: var(--space-2);
+    vertical-align: middle;
+    text-transform: none;
+    letter-spacing: normal;
+}
+@media (max-width: 600px) {
+    .version.title-version {
+        display: inline-block;
+    }
+}
+
+.settings-section {
+    padding: var(--space-5);
+    margin-bottom: var(--space-5);
+}
+/* The preset's four buttons (Performance, Balanced, Quality, Custom), as in a
+   game's graphics settings: the chosen one in the accent colour, the others
+   secondary; two by two on a narrow screen. */
+.settings-preset-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: var(--space-2) 0;
+}
+.settings-preset-buttons .btn {
+    flex: 1 1 0;
+    min-width: 7.5em;
+}
+/* Power Saving: isolated block at the very bottom, set apart by a top divider. */
+.settings-section-powersave {
+    margin-top: var(--space-6);
+    border-top: 1px solid var(--border-1);
+}
+/* Last section of the page, and the only one that ends the visit — kept apart
+   from the preference blocks so nobody reaches it while scanning for a toggle. */
+.settings-section-logout {
+    margin-top: var(--space-6);
+    border-top: 1px solid var(--border-1);
+}
+.settings-section-title {
+    font-size: var(--fs-lg);
+    font-weight: 600;
+    margin-bottom: var(--space-2);
+    color: var(--text-1);
+}
+.settings-section-desc {
+    font-size: var(--fs-sm);
+    color: var(--text-2);
+    line-height: 1.5;
+    margin-bottom: var(--space-5);
+}
+.settings-section-desc code {
+    font-family: var(--font-mono);
+    background-color: var(--surface-1);
+    padding: 1px 5px;
+    border-radius: 4px;
+}
+.settings-section-desc a {
+    color: var(--text-2);
+    text-decoration: underline;
+}
+.settings-section-desc a:hover {
+    color: var(--text-1);
+}
+
+/* Field block spacing inside a section (admin zeroes the first via inline style) */
+.settings-field {
+    padding-top: var(--space-5);
+}
+
+/* A field frozen by Power Saving: clearly dimmed + a lock icon on its label so
+   it reads as read-only rather than just subtly greyed. */
+.settings-field-locked {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+.settings-field-locked .settings-label::after,
+.settings-field-locked .settings-checkbox-text strong::after {
+    content: ' 🔒';
+    font-size: 0.9em;
+}
+
+.settings-actions {
+    display: flex;
+    gap: var(--space-3);
+    margin-top: var(--space-2);
+}
+
+/* In-stream controls: the same cheat-sheet the stream flashes at startup, last
+   on the page because it is reference, not a preference. The chips themselves
+   come from stream.css, which paints them for a dark overlay — inside a
+   settings card they take the page's own text tokens instead. */
+.settings-section-shortcuts {
+    margin-top: var(--space-6);
+    border-top: 1px solid var(--border-1);
+}
+.settings-section-shortcuts .shortcuts-slide-grid {
+    margin-top: var(--space-3);
+}
+.settings-section-shortcuts .shortcut-row {
+    /* A long gesture label wraps under its action rather than pushing the page
+       sideways — phone widths are the ones that show gestures. */
+    flex-wrap: wrap;
+    white-space: normal;
+    gap: var(--space-2) var(--space-3);
+    padding: 4px 0;
+}
+.settings-section-shortcuts .shortcut-action {
+    font-size: var(--fs-sm);
+    color: var(--text-2);
+}
+.settings-section-shortcuts .shortcut-keys kbd {
+    color: var(--text-1);
+}
+/* On-screen controller: one line saying how it is set, and the button to the
+   editor that sets it. The button goes under the line on a narrow phone. */
+.settings-touch-pad-customize-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-3);
+}
+.settings-touch-pad-customize-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+/* Keyboard Mapping (experimental, KeyMappingDialog.js): the editor of pull
+   request #57, in the pairing dialog's dress. */
+.key-mapping-dialog {
+    box-sizing: border-box;
+    margin: auto;
+    color: var(--text-1);
+    background-color: var(--surface-2);
+    border: none;
+    border-radius: 0;
+    clip-path: var(--notch-lg);
+    box-shadow: var(--edge-cyan);
+    width: min(560px, calc(100vw - 32px));
+    max-height: calc(100dvh - 48px);
+    overflow: auto;
+    padding: var(--space-6) var(--space-5);
+}
+.key-mapping-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.6);
+}
+.key-mapping-dialog h2 {
+    margin: 0 0 var(--space-3);
+    font-size: var(--fs-lg);
+}
+.key-mapping-dialog table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: var(--space-3) 0;
+}
+.key-mapping-dialog th {
+    text-align: left;
+    color: var(--text-2);
+    font-size: var(--fs-sm);
+}
+.key-mapping-dialog td,
+.key-mapping-dialog th {
+    padding: var(--space-2) 4px;
+    border-bottom: 1px solid var(--border-1);
+}
+/* The dark fields of Settings (.settings-input), a little tighter in a row. */
+.key-mapping-dialog td input.settings-input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 6px 10px;
+    font-size: 0.875rem;
+    letter-spacing: 0;
+}
+.key-mapping-status:empty {
+    display: none;
+}
+.key-mapping-status {
+    color: var(--text-1);
+}
+.key-mapping-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    justify-content: flex-end;
+}
