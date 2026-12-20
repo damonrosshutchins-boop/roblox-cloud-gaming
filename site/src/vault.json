@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "kdf": {
+    "algorithm": "argon2id",
+    "memoryKiB": 65536,
+    "iterations": 5,
+    "parallelism": 1,
+    "hashLength": 32,
+    "salt": "pXKmlOiiatZad+OWaRp6eg=="
+  },
+  "cipher": {
+    "algorithm": "AES-256-GCM",
+    "iv": "m0bGCFleXH5R6ct6",
+    "ciphertext": "R3EsCNYlQAqsbLMbKSI9AtUDN88NOBzmhu2hjgfeZYJrMU7UEyK1q7MHz45QKrq2fTz7wIu4YWm5iMMNo4/46Y7y3fBPi3lEVQbBBT4hRfy6N0ASO4iQe8/oJhP/vZ0+qbphONPyTLx0jrYBwqHPnUzyVVKyqLN69PwjoiOc7xgGwmYj+nLQ7MnWjYQ4fKkac0AHTGiv3/XPwkO+64C9y3AXqmjLdy2QAjbBpBjLl7S8tH69XVZXia3kFvBzswJUPkfL7pg4x0lZFBK1/ttlI8z0X2dfF4gCP+6dGRSDD9ShyjFvnMZ9ThigSh/DnDb6fjs3XcHmwSMB7Su3U0ZCFfdxc9SvP1vuad808j6FYOD9RPw="
+  }
+}
