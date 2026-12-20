@@ -11,17 +11,12 @@ import { chmod, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { argon2id } from 'hash-wasm';
+import { aadFor, KDF_PARAMS, VAULT_VERSION } from '../src/vault-format.js';
 
 const crypto = webcrypto;
 const here = dirname(fileURLToPath(import.meta.url));
 const vaultPath = resolve(here, '../src/vault.json');
 
-const KDF = {
-  memoryKiB: 65536,
-  iterations: 5,
-  parallelism: 1,
-  hashLength: 32,
-};
 const PASSWORD = process.env.VAULT_PASSWORD;
 
 if (!PASSWORD) {
@@ -62,23 +57,6 @@ function localRequest(method, path, { headers = {}, body } = {}) {
 
 function b64(bytes) {
   return Buffer.from(bytes).toString('base64');
-}
-
-function aadFor(vault) {
-  return new TextEncoder().encode(
-    [
-      'roblox-cloud-play-vault',
-      `v=${vault.version}`,
-      `kdf=${vault.kdf.algorithm}`,
-      `m=${vault.kdf.memoryKiB}`,
-      `t=${vault.kdf.iterations}`,
-      `p=${vault.kdf.parallelism}`,
-      `h=${vault.kdf.hashLength}`,
-      `salt=${vault.kdf.salt}`,
-      `cipher=${vault.cipher.algorithm}`,
-      `iv=${vault.cipher.iv}`,
-    ].join('|'),
-  );
 }
 
 async function main() {
@@ -123,13 +101,13 @@ async function main() {
   const ivB64 = b64(iv);
 
   const vault = {
-    version: 1,
+    version: VAULT_VERSION,
     kdf: {
       algorithm: 'argon2id',
-      memoryKiB: KDF.memoryKiB,
-      iterations: KDF.iterations,
-      parallelism: KDF.parallelism,
-      hashLength: KDF.hashLength,
+      memoryKiB: KDF_PARAMS.memoryKiB,
+      iterations: KDF_PARAMS.iterations,
+      parallelism: KDF_PARAMS.parallelism,
+      hashLength: KDF_PARAMS.hashLength,
       salt: saltB64,
     },
     cipher: {
@@ -142,10 +120,10 @@ async function main() {
   const keyBytes = await argon2id({
     password: PASSWORD,
     salt,
-    parallelism: KDF.parallelism,
-    iterations: KDF.iterations,
-    memorySize: KDF.memoryKiB,
-    hashLength: KDF.hashLength,
+    parallelism: KDF_PARAMS.parallelism,
+    iterations: KDF_PARAMS.iterations,
+    memorySize: KDF_PARAMS.memoryKiB,
+    hashLength: KDF_PARAMS.hashLength,
     outputType: 'binary',
   });
 
@@ -169,7 +147,7 @@ async function main() {
   await chmod(vaultPath, 0o644);
 
   console.log(`Sealed vault written to ${vaultPath}`);
-  console.log(`Argon2id: ${KDF.memoryKiB} KiB, ${KDF.iterations} iterations, ${KDF.parallelism} lane(s)`);
+  console.log(`Argon2id: ${KDF_PARAMS.memoryKiB} KiB, ${KDF_PARAMS.iterations} iterations, ${KDF_PARAMS.parallelism} lane(s)`);
   console.log(`Entry link: ${new URL(streamUrl).origin} (identifier encrypted)`);
   console.log('Certificate: encrypted. Password: not stored.');
 }

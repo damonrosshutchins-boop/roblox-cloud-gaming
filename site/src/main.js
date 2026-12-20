@@ -1,4 +1,5 @@
 import vault from './vault.json';
+import { aadFor, VAULT_VERSION } from './vault-format.js';
 import './style.css';
 
 const AUTO_LOCK_MS = 10 * 60 * 1000;
@@ -11,6 +12,7 @@ const state = {
   status: '',
   unlocked: null,
   lockTimer: null,
+  lastActivityAt: 0,
 };
 
 const icons = {
@@ -37,23 +39,6 @@ function fromBase64(value) {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;
-}
-
-function aadFor(meta) {
-  return new TextEncoder().encode(
-    [
-      'roblox-cloud-play-vault',
-      `v=${meta.version}`,
-      `kdf=${meta.kdf.algorithm}`,
-      `m=${meta.kdf.memoryKiB}`,
-      `t=${meta.kdf.iterations}`,
-      `p=${meta.kdf.parallelism}`,
-      `h=${meta.kdf.hashLength}`,
-      `salt=${meta.kdf.salt}`,
-      `cipher=${meta.cipher.algorithm}`,
-      `iv=${meta.cipher.iv}`,
-    ].join('|'),
-  );
 }
 
 function deriveKey(password, kdf) {
@@ -86,7 +71,7 @@ function deriveKey(password, kdf) {
 async function decryptVault(password) {
   if (!globalThis.crypto?.subtle) throw new Error('Web Crypto is not available');
   const { kdf, cipher, version } = vault;
-  if (version !== 1 || kdf?.algorithm !== 'argon2id' || cipher?.algorithm !== 'AES-256-GCM') {
+  if (version !== VAULT_VERSION || kdf?.algorithm !== 'argon2id' || cipher?.algorithm !== 'AES-256-GCM') {
     throw new Error('Unsupported vault');
   }
 
@@ -94,16 +79,23 @@ async function decryptVault(password) {
   const key = await globalThis.crypto.subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, ['decrypt']);
   rawKey.fill(0);
 
-  const plain = await globalThis.crypto.subtle.decrypt(
-    {
-      name: 'AES-GCM',
-      iv: fromBase64(cipher.iv),
-      additionalData: aadFor(vault),
-      tagLength: 128,
-    },
-    key,
-    fromBase64(cipher.ciphertext),
-  );
+  let plain;
+  try {
+    plain = await globalThis.crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: fromBase64(cipher.iv),
+        additionalData: aadFor(vault),
+        tagLength: 128,
+      },
+      key,
+      fromBase64(cipher.ciphertext),
+    );
+  } catch {
+    const error = new Error('Incorrect password');
+    error.code = 'AUTH_FAILED';
+    throw error;
+  }
 
   const data = JSON.parse(new TextDecoder().decode(plain));
   const validUrl = typeof data.streamUrl === 'string' && /^https:\/\/[^\s]+$/.test(data.streamUrl);
@@ -137,13 +129,27 @@ function clearLockTimer() {
 function armLockTimer() {
   clearLockTimer();
   if (state.view !== 'unlocked') return;
+  const remaining = Math.max(0, AUTO_LOCK_MS - (Date.now() - state.lastActivityAt));
   state.lockTimer = setTimeout(() => {
     lockNow('Locked after 10 minutes of inactivity.');
-  }, AUTO_LOCK_MS);
+  }, remaining);
+}
+
+function noteActivity() {
+  state.lastActivityAt = Date.now();
+  armLockTimer();
+}
+
+function lockIfIdle() {
+  if (state.view !== 'unlocked') return false;
+  if (Date.now() - state.lastActivityAt < AUTO_LOCK_MS) return false;
+  lockNow('Locked after 10 minutes of inactivity.');
+  return true;
 }
 
 function lockNow(message = '') {
   clearLockTimer();
+  state.lastActivityAt = 0;
   if (state.unlocked) {
     state.unlocked.certToken = '';
     state.unlocked.streamUrl = '';
@@ -249,7 +255,7 @@ function unlockedTemplate() {
             <span class="step-num">3</span>
             <div class="step-body">
               <h2>Add the key and play</h2>
-              <p>On the stream login screen, switch to <strong>Access key / Certificate</strong> and upload the file. Then choose <strong>Roblox</strong> and press Play.</p>
+              <p>On the stream login screen, choose <strong>Use certificate instead</strong>, upload the file, and sign in. In the app library, click the <strong>Roblox</strong> card.</p>
             </div>
           </li>
         </ol>
@@ -303,6 +309,7 @@ function bindEvents() {
   document.querySelector('#copy-link')?.addEventListener('click', copyLink);
   document.querySelector('#lock-btn')?.addEventListener('click', () => lockNow('Locked. Enter the password to unlock again.'));
   document.querySelector('#open-stream')?.addEventListener('click', () => {
+    noteActivity();
     setNotice('Opening the encrypted stream in a new tab…');
   });
 }
@@ -336,11 +343,15 @@ async function handleUnlock(event) {
     state.busy = false;
     state.error = '';
     state.status = '';
+    state.lastActivityAt = Date.now();
     render();
     armLockTimer();
-  } catch {
+  } catch (err) {
     state.busy = false;
-    state.error = 'Incorrect password. Check it and try again.';
+    state.error =
+      err?.code === 'AUTH_FAILED'
+        ? 'Incorrect password. Check it and try again.'
+        : 'This browser could not unlock the vault. Reload the page or try a current browser.';
     render();
     focusPassword();
   }
@@ -358,13 +369,13 @@ function downloadKey() {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
-  armLockTimer();
+  noteActivity();
   setNotice(`Saved ${state.unlocked.certFileName}. Next, open the stream.`);
 }
 
 async function copyLink() {
   if (!state.unlocked) return;
-  armLockTimer();
+  noteActivity();
   try {
     await navigator.clipboard.writeText(state.unlocked.streamUrl);
     setNotice('Stream link copied.');
@@ -375,12 +386,27 @@ async function copyLink() {
 
 ['pointerdown', 'keydown', 'touchstart'].forEach((name) => {
   window.addEventListener(name, () => {
-    if (state.view === 'unlocked') armLockTimer();
+    if (state.view === 'unlocked') noteActivity();
   }, { passive: true });
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && state.view === 'unlocked') armLockTimer();
+  if (state.view !== 'unlocked') return;
+  if (document.hidden) {
+    clearLockTimer();
+  } else if (!lockIfIdle()) {
+    armLockTimer();
+  }
+});
+
+window.addEventListener('pagehide', () => {
+  if (state.view === 'unlocked') lockNow('');
+});
+
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted && state.view === 'unlocked') {
+    lockNow('Locked. Enter the password to unlock again.');
+  }
 });
 
 render();
