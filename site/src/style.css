@@ -599,6 +599,16 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+.step .pin-code {
+  display: inline-block;
+  margin: 2px 0;
+  padding: 3px 9px;
+  font-size: 1.05em;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+}
+
 .step .btn {
   margin-top: 12px;
 }

@@ -21,7 +21,6 @@ const icons = {
   unlock: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 7.5-2"/><circle cx="12" cy="15.5" r="1.2" fill="currentColor" stroke="none"/></svg>`,
   eye: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.7"/></svg>`,
   eyeOff: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4l16 16M9.9 5.8A10.5 10.5 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-3.2 4M6.2 7.5A16 16 0 0 0 2.5 12s3.5 6.5 9.5 6.5c1.3 0 2.5-.3 3.6-.7M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>`,
-  download: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v11m0 0-4.2-4.2M12 14.5l4.2-4.2M4.5 20h15"/></svg>`,
   external: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>`,
   arrow: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`,
   copy: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>`,
@@ -68,6 +67,16 @@ function deriveKey(password, kdf) {
   });
 }
 
+function validPlayUrl(value) {
+  if (typeof value !== 'string' || value.length > 2048) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && /^#t=[A-Za-z0-9_-]{20,}$/.test(url.hash);
+  } catch {
+    return false;
+  }
+}
+
 async function decryptVault(password) {
   if (!globalThis.crypto?.subtle) throw new Error('Web Crypto is not available');
   const { kdf, cipher, version } = vault;
@@ -98,10 +107,10 @@ async function decryptVault(password) {
   }
 
   const data = JSON.parse(new TextDecoder().decode(plain));
-  const validUrl = typeof data.streamUrl === 'string' && /^https:\/\/[^\s]+$/.test(data.streamUrl);
-  const validToken = typeof data.certToken === 'string' && data.certToken.length >= 64;
-  const validFile = typeof data.certFileName === 'string' && /^[a-z0-9._-]{1,64}$/i.test(data.certFileName);
-  if (!validUrl || !validToken || !validFile) throw new Error('Vault payload is invalid');
+  const validPin = typeof data.pin === 'string' && /^[0-9]{6}$/.test(data.pin);
+  if (data.schema !== 2 || !validPlayUrl(data.playUrl) || !validPin) {
+    throw new Error('Vault payload is invalid');
+  }
   return data;
 }
 
@@ -151,8 +160,8 @@ function lockNow(message = '') {
   clearLockTimer();
   state.lastActivityAt = 0;
   if (state.unlocked) {
-    state.unlocked.certToken = '';
-    state.unlocked.streamUrl = '';
+    state.unlocked.playUrl = '';
+    state.unlocked.pin = '';
     state.unlocked = null;
   }
   state.view = 'locked';
@@ -171,7 +180,7 @@ function lockedTemplate() {
         ${brandMark()}
         <div class="eyebrow"><span class="pulse-dot"></span>Private cloud stream</div>
         <h1 id="page-title">Your Roblox.<br><span class="grad">Any screen.</span></h1>
-        <p class="lede">This cloud PC is private. Enter the password to decrypt your access key and launch the stream.</p>
+        <p class="lede">This cloud PC is private. Enter the password to decrypt the play link and PIN.</p>
 
         <form id="unlock-form" class="unlock-form" novalidate>
           <label class="field-label" for="password">Site password</label>
@@ -216,9 +225,9 @@ function lockedTemplate() {
 }
 
 function unlockedTemplate() {
-  const { streamUrl, certFileName } = state.unlocked;
-  const safeUrl = escapeHtml(streamUrl);
-  const safeFile = escapeHtml(certFileName);
+  const { playUrl, pin } = state.unlocked;
+  const safeUrl = escapeHtml(playUrl);
+  const safePin = escapeHtml(pin);
   return `
     <main class="shell shell--wide">
       <section class="card card--unlocked" aria-labelledby="page-title">
@@ -229,33 +238,33 @@ function unlockedTemplate() {
 
         <div class="eyebrow">Access granted</div>
         <h1 id="page-title">Launch <span class="grad">Roblox.</span></h1>
-        <p class="lede">Three quick steps. The key file only has to be added once per browser.</p>
+        <p class="lede">This private guest link opens only Roblox on the host PC. Nothing else on that PC is shared.</p>
 
         <ol class="steps">
           <li class="step">
             <span class="step-num">1</span>
             <div class="step-body">
-              <h2>Download your access key</h2>
-              <p>Save <code>${safeFile}</code>. It is your private pass for the host PC.</p>
-              <button class="btn btn-secondary btn-small" id="download-key" type="button">${icons.download}<span>Download key file</span></button>
-            </div>
-          </li>
-          <li class="step">
-            <span class="step-num">2</span>
-            <div class="step-body">
-              <h2>Open the stream</h2>
-              <p>The stream opens in a new tab and connects straight to the gaming PC.</p>
+              <h2>Open your play link</h2>
+              <p>Use the browser you will play in. The link is tied to one browser, so do not share it.</p>
               <div class="btn-row">
-                <a class="btn btn-primary" id="open-stream" href="${safeUrl}" target="_blank" rel="noopener noreferrer">${icons.unlock}<span>Open stream</span>${icons.external}</a>
+                <a class="btn btn-primary" id="open-stream" href="${safeUrl}" target="_blank" rel="noopener noreferrer">${icons.unlock}<span>Open play link</span>${icons.external}</a>
                 <button class="btn btn-ghost btn-small" id="copy-link" type="button">${icons.copy}<span>Copy link</span></button>
               </div>
             </div>
           </li>
           <li class="step">
+            <span class="step-num">2</span>
+            <div class="step-body">
+              <h2>Enter your PIN</h2>
+              <p>When the page asks for your 6-digit PIN, type <code class="pin-code">${safePin}</code>.</p>
+              <button class="btn btn-secondary btn-small" id="copy-pin" type="button">${icons.copy}<span>Copy PIN</span></button>
+            </div>
+          </li>
+          <li class="step">
             <span class="step-num">3</span>
             <div class="step-body">
-              <h2>Add the key and play</h2>
-              <p>On the stream login screen, choose <strong>Use certificate instead</strong>, upload the file, and sign in. In the app library, click the <strong>Roblox</strong> card.</p>
+              <h2>Start Roblox and play</h2>
+              <p>Press <strong>Start and join</strong>. Roblox opens on the host's own virtual screen. Only the Roblox stream is shared with you.</p>
             </div>
           </li>
         </ol>
@@ -305,12 +314,12 @@ function bindEvents() {
     return;
   }
 
-  document.querySelector('#download-key')?.addEventListener('click', downloadKey);
   document.querySelector('#copy-link')?.addEventListener('click', copyLink);
+  document.querySelector('#copy-pin')?.addEventListener('click', copyPin);
   document.querySelector('#lock-btn')?.addEventListener('click', () => lockNow('Locked. Enter the password to unlock again.'));
   document.querySelector('#open-stream')?.addEventListener('click', () => {
     noteActivity();
-    setNotice('Opening the encrypted stream in a new tab…');
+    setNotice('Opening the guest page in a new tab…');
   });
 }
 
@@ -357,30 +366,25 @@ async function handleUnlock(event) {
   }
 }
 
-function downloadKey() {
-  if (!state.unlocked) return;
-  const blob = new Blob([`${state.unlocked.certToken.trim()}\n`], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = state.unlocked.certFileName;
-  link.rel = 'noopener';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
-  noteActivity();
-  setNotice(`Saved ${state.unlocked.certFileName}. Next, open the stream.`);
-}
-
 async function copyLink() {
   if (!state.unlocked) return;
   noteActivity();
   try {
-    await navigator.clipboard.writeText(state.unlocked.streamUrl);
-    setNotice('Stream link copied.');
+    await navigator.clipboard.writeText(state.unlocked.playUrl);
+    setNotice('Play link copied.');
   } catch {
-    setNotice('Copy did not work here. Use Open stream instead.');
+    setNotice('Copy did not work here. Use Open play link instead.');
+  }
+}
+
+async function copyPin() {
+  if (!state.unlocked) return;
+  noteActivity();
+  try {
+    await navigator.clipboard.writeText(state.unlocked.pin);
+    setNotice('PIN copied.');
+  } catch {
+    setNotice('Copy did not work here. Type the PIN shown above.');
   }
 }
 

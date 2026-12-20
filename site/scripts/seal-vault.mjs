@@ -1,9 +1,15 @@
 #!/usr/bin/env node
 /**
- * Pulls the live entry link and certificate from the local MoonlightWeb host,
- * then seals them into site/src/vault.json with Argon2id + AES-256-GCM.
+ * Mints a fresh MoonlightWeb guest invitation for the Roblox host app, then
+ * seals the play link and its 6-digit PIN into site/src/vault.json with
+ * Argon2id + AES-256-GCM.
  *
- * The password is read from VAULT_PASSWORD and is never written to disk.
+ * The guest is bound to slot 2, to the Roblox app card only, with keyboard +
+ * mouse + gamepad control and no HID passthrough. The invitation has no
+ * expiry. Running this again revokes the previous invitation and mints a new
+ * one, so re-seal and redeploy after every run.
+ *
+ * The site password is read from VAULT_PASSWORD and is never written to disk.
  */
 import { randomBytes, webcrypto } from 'node:crypto';
 import { request } from 'node:https';
@@ -16,6 +22,9 @@ import { aadFor, KDF_PARAMS, VAULT_VERSION } from '../src/vault-format.js';
 const crypto = webcrypto;
 const here = dirname(fileURLToPath(import.meta.url));
 const vaultPath = resolve(here, '../src/vault.json');
+
+const SHARE_SLOT = 2;
+const GUEST_PERMISSIONS = Object.freeze({ gamepad: true, keyboardMouse: true, hid: false });
 
 const PASSWORD = process.env.VAULT_PASSWORD;
 
@@ -30,6 +39,7 @@ if (typeof crypto.subtle !== 'object') {
 
 function localRequest(method, path, { headers = {}, body } = {}) {
   return new Promise((resolvePromise, reject) => {
+    const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
     const req = request(
       {
         host: '127.0.0.1',
@@ -37,7 +47,12 @@ function localRequest(method, path, { headers = {}, body } = {}) {
         path,
         method,
         rejectUnauthorized: false,
-        headers,
+        headers: {
+          ...headers,
+          ...(payload
+            ? { 'Content-Type': 'application/json', 'Content-Length': payload.length }
+            : {}),
+        },
       },
       (res) => {
         let data = '';
@@ -48,11 +63,33 @@ function localRequest(method, path, { headers = {}, body } = {}) {
         res.on('end', () => resolvePromise({ status: res.statusCode, body: data }));
       },
     );
-    req.setTimeout(10000, () => req.destroy(new Error(`Timeout calling ${path}`)));
+    req.setTimeout(15000, () => req.destroy(new Error(`Timeout calling ${path}`)));
     req.on('error', reject);
-    if (body) req.write(body);
+    if (payload) req.write(payload);
     req.end();
   });
+}
+
+function jsonOrThrow(res, what) {
+  let data = null;
+  try {
+    data = JSON.parse(res.body);
+  } catch {
+    data = null;
+  }
+  if (res.status < 200 || res.status >= 300) {
+    const detail =
+      data && typeof data === 'object' && (data.error || data.message)
+        ? `: ${data.error || data.message}`
+        : res.body
+          ? `: ${res.body.trim().slice(0, 160)}`
+          : '';
+    throw new Error(`${what} failed${detail}`);
+  }
+  if (!data || typeof data !== 'object') {
+    throw new Error(`${what} returned an unexpected answer.`);
+  }
+  return data;
 }
 
 function b64(bytes) {
@@ -61,38 +98,143 @@ function b64(bytes) {
 
 async function main() {
   const tokenRes = await localRequest('GET', '/api/admin/token');
-  if (tokenRes.status !== 200) throw new Error(`Could not get the local admin token (HTTP ${tokenRes.status}).`);
-  const adminKey = JSON.parse(tokenRes.body).token;
-
-  const authRes = await localRequest('GET', '/api/auth/status');
-  const auth = JSON.parse(authRes.body);
-  if (!auth.cert_auth_enabled) {
-    throw new Error('Certificate login is off. Enable cert_auth_enabled on the host before sealing.');
+  const adminKey = jsonOrThrow(tokenRes, 'Getting the local admin token').token;
+  if (typeof adminKey !== 'string' || adminKey.length < 16) {
+    throw new Error('The host returned no admin token.');
   }
+  const adminHeaders = { 'X-MW-Admin-Key': adminKey };
 
-  const internetRes = await localRequest('GET', '/api/internet/status');
-  const internet = JSON.parse(internetRes.body);
-  const streamUrl = internet?.rendezvous?.url;
-  if (!internet?.active || !internet?.rendezvous?.online || typeof streamUrl !== 'string') {
+  const internet = jsonOrThrow(
+    await localRequest('GET', '/api/internet/status'),
+    'Reading Internet status',
+  );
+  const entryUrl = internet?.rendezvous?.url;
+  if (!internet?.active || !internet?.rendezvous?.online || typeof entryUrl !== 'string') {
     throw new Error('The host Internet link is offline. Start MoonlightWeb Internet Access first.');
   }
-  if (!/^https:\/\//.test(streamUrl)) throw new Error('Unexpected entry link scheme.');
+  if (!/^https:\/\//.test(entryUrl)) throw new Error('Unexpected entry link scheme.');
+  const remoteOrigin = new URL(entryUrl).origin;
 
-  const certRes = await localRequest('GET', '/api/admin/certificate/download', {
-    headers: { 'X-MW-Admin-Key': adminKey },
-  });
-  if (certRes.status !== 200) throw new Error(`Could not download the certificate (HTTP ${certRes.status}).`);
-  const certToken = certRes.body.trim();
-  if (certToken.length < 64 || !/^[A-Za-z0-9+/=]+$/.test(certToken)) {
-    throw new Error('The host returned an unexpected certificate token.');
+  const hosts = jsonOrThrow(
+    await localRequest('GET', '/api/hosts', { headers: adminHeaders }),
+    'Reading the host list',
+  ).hosts;
+  const host = Array.isArray(hosts)
+    ? hosts.find((h) => h.isLocalHost === true && h.backendType === 'native')
+    : null;
+  if (!host?.uuid) throw new Error('This PC does not offer its own MoonlightWeb host.');
+  if (host.state !== 'online') {
+    throw new Error(`The MoonlightWeb host is not online (state: ${host.state || 'unknown'}).`);
+  }
+  if (Number(host.currentGameId) > 0 || Number(host.others_streaming) > 0) {
+    throw new Error(
+      'A stream is running on the host. Stop it before sealing so the invitation is bound to Roblox.',
+    );
   }
 
+  const hostApps = jsonOrThrow(
+    await localRequest('GET', '/api/host-apps', { headers: adminHeaders }),
+    'Reading Apps on this PC',
+  );
+  const listedApps = Array.isArray(hostApps.apps) ? hostApps.apps : [];
+  if (listedApps.length !== 1 || listedApps[0].name !== 'Roblox') {
+    throw new Error(
+      'Apps on this PC must contain only Roblox. Remove the other cards in MoonlightWeb Admin first.',
+    );
+  }
+  if (Array.isArray(hostApps.detected) && hostApps.detected.some((d) => d.listed)) {
+    throw new Error(
+      'Another launcher card is still listed. Remove it in MoonlightWeb Admin first.',
+    );
+  }
+  const appId = listedApps[0].app_id;
+
+  const guestApps = jsonOrThrow(
+    await localRequest('GET', `/api/hosts/${encodeURIComponent(host.uuid)}/apps`),
+    'Reading the app list',
+  );
+  const hostCards = (guestApps.apps || []).filter(
+    (a) => a?.device && typeof a.device.screen === 'string',
+  );
+  const roblox = hostCards.find((a) => a.name === 'Roblox');
+  if (!roblox || roblox.id !== appId) {
+    throw new Error('The Roblox app card is missing from Apps on this PC.');
+  }
+  const otherApps = hostCards.filter((a) => a.id !== roblox.id).map((a) => a.name);
+  if (otherApps.length > 0) {
+    throw new Error(
+      `The host still offers other apps (${otherApps.join(', ')}). Remove them in MoonlightWeb Admin first.`,
+    );
+  }
+
+  const share = jsonOrThrow(
+    await localRequest('GET', `/api/share/status?host=${encodeURIComponent(host.uuid)}`),
+    'Reading the sharing board',
+  );
+  if (share.share_pin_required) {
+    throw new Error('The stream join PIN is on. Turn it off in MoonlightWeb Admin before sealing.');
+  }
+  if (Number(share.streaming) > 0) {
+    throw new Error('A shared stream is running. Stop it before sealing.');
+  }
+
+  // Permissions are recorded on the slot first: the invitation is minted with
+  // them. Opening the slot again revokes the previous link and PIN.
+  jsonOrThrow(
+    await localRequest('POST', `/api/share/slots/${SHARE_SLOT}/permissions`, {
+      body: GUEST_PERMISSIONS,
+    }),
+    'Setting guest permissions',
+  );
+  const invite = jsonOrThrow(
+    await localRequest('POST', `/api/share/slots/${SHARE_SLOT}/activate`, {
+      body: { host_uuid: host.uuid, app_id: appId, ttl_secs: 0 },
+    }),
+    'Creating the Roblox invitation',
+  );
+
+  const playUrl = invite?.url;
+  const pin = invite?.pin;
+  if (invite?.reach !== 'public' || invite?.local_only === true) {
+    throw new Error(
+      'MoonlightWeb made a local-only link. Check that Internet Access is online, then try again.',
+    );
+  }
+  if (typeof playUrl !== 'string' || playUrl.length > 2048) {
+    throw new Error('The host returned an unexpected play link.');
+  }
+  let parsed;
+  try {
+    parsed = new URL(playUrl);
+  } catch {
+    throw new Error('The host returned an unexpected play link.');
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.origin !== remoteOrigin ||
+    !/^#t=[A-Za-z0-9_-]{20,}$/.test(parsed.hash)
+  ) {
+    throw new Error('The play link is not a public MoonlightWeb guest link.');
+  }
+  if (typeof pin !== 'string' || !/^[0-9]{6}$/.test(pin)) {
+    throw new Error('The host returned an unexpected guest PIN.');
+  }
+  if (invite?.access_level && invite.access_level !== 'full') {
+    throw new Error(`Unexpected guest access level: ${invite.access_level}`);
+  }
+
+  jsonOrThrow(
+    await localRequest('POST', `/api/share/slots/${SHARE_SLOT}/name`, {
+      body: { name: 'Player' },
+    }),
+    'Naming the guest slot',
+  );
+
   const payload = {
-    schema: 1,
+    schema: 2,
     title: 'Roblox Cloud Play',
-    streamUrl,
-    certFileName: 'moonlightweb-access-key.txt',
-    certToken,
+    playUrl,
+    pin,
   };
 
   const salt = randomBytes(16);
@@ -148,8 +290,11 @@ async function main() {
 
   console.log(`Sealed vault written to ${vaultPath}`);
   console.log(`Argon2id: ${KDF_PARAMS.memoryKiB} KiB, ${KDF_PARAMS.iterations} iterations, ${KDF_PARAMS.parallelism} lane(s)`);
-  console.log(`Entry link: ${new URL(streamUrl).origin} (identifier encrypted)`);
-  console.log('Certificate: encrypted. Password: not stored.');
+  console.log(
+    `Guest invitation: slot ${SHARE_SLOT}, Roblox only, keyboard + mouse + gamepad, no expiry.`,
+  );
+  console.log(`Play link origin: ${remoteOrigin} (identifier and token encrypted)`);
+  console.log('PIN: encrypted. Password: not stored.');
 }
 
 main().catch((err) => {
