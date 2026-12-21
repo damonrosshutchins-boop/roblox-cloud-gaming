@@ -1,5 +1,6 @@
 import vault from './vault.json';
 import { aadFor, VAULT_VERSION } from './vault-format.js';
+import { BAN_KEY, BAN_EVENT, isBanned } from './pin-ban.js';
 import './style.css';
 
 const AUTO_LOCK_MS = 10 * 60 * 1000;
@@ -167,7 +168,27 @@ function lockIfIdle() {
   return true;
 }
 
+function showBanned() {
+  clearLockTimer();
+  teardownPlayer();
+  state.lastActivityAt = 0;
+  if (state.unlocked) {
+    state.unlocked.playUrl = '';
+    state.unlocked.pin = '';
+    state.unlocked = null;
+  }
+  state.view = 'banned';
+  state.busy = false;
+  state.error = '';
+  state.status = '';
+  render();
+}
+
 function lockNow(message = '') {
+  if (isBanned()) {
+    showBanned();
+    return;
+  }
   clearLockTimer();
   teardownPlayer();
   state.lastActivityAt = 0;
@@ -236,6 +257,24 @@ function lockedTemplate() {
   `;
 }
 
+function bannedTemplate() {
+  return `
+    <main class="shell">
+      <section class="card" aria-labelledby="page-title">
+        ${brandMark()}
+        <div class="eyebrow"><span class="pulse-dot"></span>Access blocked</div>
+        <h1 id="page-title">You are <span class="grad">banned.</span></h1>
+        <p class="lede">You entered the wrong PIN 3 times. This browser can no longer use this site.</p>
+        <div class="security-strip">
+          <span class="security-icon">${icons.lock}</span>
+          <span>Contact the owner if you think this is a mistake</span>
+        </div>
+      </section>
+      <p class="footnote">The ban is kept in this browser.</p>
+    </main>
+  `;
+}
+
 function unlockedTemplate() {
   const { pin } = state.unlocked;
   const safePin = escapeHtml(pin);
@@ -268,6 +307,7 @@ function unlockedTemplate() {
             <div class="step-body">
               <h2>Enter your PIN</h2>
               <p>When the page asks for your 6-digit PIN, type <code class="pin-code">${safePin}</code>.</p>
+              <p class="step-warn">You have 3 tries. After 3 wrong PINs, this browser is banned from the site.</p>
               <button class="btn btn-secondary btn-small" id="copy-pin" type="button">${icons.copy}<span>Copy PIN</span></button>
             </div>
           </li>
@@ -290,11 +330,17 @@ function unlockedTemplate() {
 }
 
 function render() {
-  app.innerHTML = state.view === 'unlocked' && state.unlocked ? unlockedTemplate() : lockedTemplate();
+  app.innerHTML =
+    state.view === 'unlocked' && state.unlocked
+      ? unlockedTemplate()
+      : state.view === 'banned'
+        ? bannedTemplate()
+        : lockedTemplate();
   bindEvents();
 }
 
 function bindEvents() {
+  if (state.view === 'banned') return;
   if (state.view !== 'unlocked') {
     const form = document.querySelector('#unlock-form');
     const toggle = document.querySelector('#toggle-password');
@@ -443,6 +489,10 @@ function renderPlayerLayer() {
 }
 
 async function openPlayer() {
+  if (isBanned()) {
+    showBanned();
+    return;
+  }
   if (!state.unlocked || state.player.open) return;
   noteActivity();
   const link = parsePlayLink(state.unlocked.playUrl);
@@ -458,6 +508,10 @@ async function openPlayer() {
   renderPlayerLayer();
   try {
     await ensureBridgeWorker();
+    if (isBanned()) {
+      showBanned();
+      return;
+    }
     if (!state.player.open) return;
     const frameUrl = new URL('mw/', document.baseURI);
     frameUrl.hash = `${link.hostId}&t=${link.token}`;
@@ -475,6 +529,10 @@ async function openPlayer() {
 
 async function handleUnlock(event) {
   event.preventDefault();
+  if (isBanned()) {
+    showBanned();
+    return;
+  }
   if (state.busy) return;
 
   const input = document.querySelector('#password');
@@ -497,6 +555,13 @@ async function handleUnlock(event) {
 
   try {
     const payload = await decryptVault(password);
+    if (isBanned()) {
+      // Another tab or the player banned this browser while the key was derived.
+      payload.playUrl = '';
+      payload.pin = '';
+      showBanned();
+      return;
+    }
     state.unlocked = payload;
     state.view = 'unlocked';
     state.busy = false;
@@ -545,6 +610,10 @@ async function copyPin() {
 });
 
 document.addEventListener('visibilitychange', () => {
+  if (isBanned()) {
+    if (state.view !== 'banned') showBanned();
+    return;
+  }
   if (state.view !== 'unlocked') return;
   if (document.hidden) {
     clearLockTimer();
@@ -563,4 +632,15 @@ window.addEventListener('pageshow', (event) => {
   }
 });
 
+window.addEventListener('message', (event) => {
+  // The embedded player tells the site shell when its PIN screen bans this browser.
+  if (event.origin !== location.origin) return;
+  if (event.data && event.data.type === BAN_EVENT && isBanned()) showBanned();
+});
+
+window.addEventListener('storage', (event) => {
+  if (event.key === BAN_KEY && isBanned()) showBanned();
+});
+
+if (isBanned()) state.view = 'banned';
 render();

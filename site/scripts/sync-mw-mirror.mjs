@@ -22,11 +22,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 const siteDir = resolve(here, '..');
 const outDir = resolve(siteDir, 'public/mw');
 const swSource = resolve(here, 'mw-bridge-sw.js');
+const pinBanSource = resolve(siteDir, 'src/pin-ban.js');
 const frontendDir = process.env.MW_FRONTEND || 'C:/Program Files/MoonlightWeb/frontend';
 const RENDEZVOUS_ORIGIN = 'https://stream.moonlightweb.top';
 const RENDEZVOUS_HOST = 'stream.moonlightweb.top';
 // Cache-buster stamp for the static stylesheet and script URLs.
-const MIRROR_VERSION = 'mirror1';
+const MIRROR_VERSION = 'mirror2';
 
 function replaceExact(source, from, to, { file, count = 1 } = {}) {
   const parts = source.split(from);
@@ -40,6 +41,7 @@ function replaceExact(source, from, to, { file, count = 1 } = {}) {
 function rewriteHtml(source) {
   let out = source;
   out = out.replace(/__MW_VERSION__/g, MIRROR_VERSION);
+  out = out.replace(/\?v=[A-Za-z0-9._-]+/g, `?v=${MIRROR_VERSION}`);
   out = out.replace(/<head>/, `<head>\n        <script>globalThis.__MWB = new URL('./', location.href).pathname;</script>`);
   out = out.replace(/(src|href)="\/(js|css|assets|manifest\.webmanifest)/g, '$1="./$2');
   return out;
@@ -102,6 +104,160 @@ function patchTunnelBridge(source) {
   return out;
 }
 
+// The site's PIN ban policy (wrong-PIN counter and ban record) lives in
+// site/src/pin-ban.js and is copied into the mirror as pin-ban.js.
+const EXTRA_PLAYER_KEYS = {
+  pinWrongLeft: 'Wrong PIN. Tries left: {{left}}. After 3 wrong PINs, this browser is banned from the site.',
+  pinWrongLeftLocked:
+    'Wrong PIN. Tries left: {{left}}. Wait {{seconds}}s before the next try. After 3 wrong PINs, this browser is banned from the site.',
+  bannedTitle: 'You are banned',
+  bannedBody: 'You entered the wrong PIN 3 times. This browser can no longer use this site.',
+  bannedHint: 'Contact the owner if you think this is a mistake.',
+};
+
+function patchPlayerJoinView(source) {
+  const file = 'js/ui/PlayerJoinView.js';
+  let out = source;
+  out = replaceExact(
+    out,
+    `import { idleEndBody } from './MultiSessionText.js';`,
+    `import { idleEndBody } from './MultiSessionText.js';
+import {
+    isBanned as cpIsBanned,
+    recordWrongPin as cpRecordWrongPin,
+    saveFailures as cpSaveFailures,
+    isWrongPin as cpIsWrongPin,
+    BAN_KEY as CP_BAN_KEY,
+} from '../../pin-ban.js';`,
+    { file },
+  );
+  out = replaceExact(
+    out,
+    '    async refresh() {\n        try {\n            this.info = await BackendClient.playerInfo(this.token);',
+    '    async refresh() {\n        if (cpIsBanned()) {\n            this._renderBanned();\n            return;\n        }\n        try {\n            this.info = await BackendClient.playerInfo(this.token);',
+    { file },
+  );
+  out = replaceExact(
+    out,
+    `    async start() {
+        this._renderLoading();
+        await this.refresh();
+    }`,
+    `    async start() {
+        // Another tab can ban this browser: show the ban screen here too.
+        if (!this._cpBanWatch) {
+            this._cpBanWatch = (event) => {
+                if (event.key === CP_BAN_KEY && cpIsBanned()) this._renderBanned();
+            };
+            window.addEventListener('storage', this._cpBanWatch);
+        }
+        this._renderLoading();
+        await this.refresh();
+    }`,
+    { file },
+  );
+  out = replaceExact(
+    out,
+    `    _renderJoin() {
+        const machine = this.info.machine_name || t('player.thisPc');`,
+    `    _renderJoin() {
+        if (cpIsBanned()) {
+            this._renderBanned();
+            return;
+        }
+        const machine = this.info.machine_name || t('player.thisPc');`,
+    { file },
+  );
+  out = replaceExact(
+    out,
+    `        joinBtn.addEventListener('click', async () => {
+            // An unknown controller is mapped first: the guest would otherwise`,
+    `        joinBtn.addEventListener('click', async () => {
+            if (cpIsBanned()) {
+                this._renderBanned();
+                return;
+            }
+            // An unknown controller is mapped first: the guest would otherwise`,
+    { file },
+  );
+  const stopComment = '    /** The owner stopped the session mid-stream (or before we could join). */';
+  out = replaceExact(
+    out,
+    stopComment,
+    [
+      '    /** This browser entered the wrong PIN 3 times and is banned from the site. */',
+      '    _renderBanned() {',
+      '        this._shell(',
+      '            `',
+      '            <h1>${escapeHtml(t(\'player.bannedTitle\'))}</h1>',
+      '            <p>${escapeHtml(t(\'player.bannedBody\'))}</p>',
+      '            <p class="player-muted">${escapeHtml(t(\'player.bannedHint\'))}</p>',
+      '        `,',
+      "            'void',",
+      '        );',
+      '    }',
+      '',
+      stopComment,
+    ].join('\n'),
+    { file },
+  );
+  out = replaceExact(
+    out,
+    '            e.preventDefault();\n            if (input.value.length !== 6) return;\n            err.hidden = true;\n            input.disabled = true;',
+    '            e.preventDefault();\n            if (input.value.length !== 6) return;\n            if (cpIsBanned()) {\n                this._renderBanned();\n                return;\n            }\n            err.hidden = true;\n            input.disabled = true;',
+    { file },
+  );
+  out = replaceExact(
+    out,
+    `            try {
+                await BackendClient.playerPin(this.token, input.value);
+                await this.refresh();
+            } catch (ex) {
+                const body = ex && ex.responseBody;
+                const lockout = body && body.lockout_seconds;
+                // The code was right, but this invitation already answers to`,
+    `            try {
+                await BackendClient.playerPin(this.token, input.value);
+                cpSaveFailures(0);
+                await this.refresh();
+            } catch (ex) {
+                const body = ex && ex.responseBody;
+                const lockout = body && body.lockout_seconds;
+                if (cpIsWrongPin(ex)) {
+                    const left = cpRecordWrongPin();
+                    if (left <= 0) {
+                        this._renderBanned();
+                        return;
+                    }
+                    err.textContent = lockout
+                        ? t('player.pinWrongLeftLocked', { left, seconds: lockout })
+                        : t('player.pinWrongLeft', { left });
+                    err.hidden = false;
+                    input.disabled = false;
+                    input.value = '';
+                    input.focus();
+                    return;
+                }
+                // The code was right, but this invitation already answers to`,
+    { file },
+  );
+  return out;
+}
+
+function patchLocaleEn(source) {
+  const match = source.match(/(\r?\n)([ \t]*)"pinLocked": "[^"]*",/);
+  if (!match) throw new Error('locales/en.json: pinLocked entry not found');
+  const eol = match[1];
+  const indent = match[2];
+  let add = '';
+  for (const [key, text] of Object.entries(EXTRA_PLAYER_KEYS)) {
+    add += `${eol}${indent}${JSON.stringify(key)}: ${JSON.stringify(text)},`;
+  }
+  const out = source.replace(match[0], match[0] + add);
+  JSON.parse(out);
+  return out;
+}
+
 const RETRY_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -147,8 +303,14 @@ const RETRY_HTML = `<!doctype html>
   <p id="countdown" role="status">Trying again in 5 s…</p>
   <button id="retry" type="button">Try again now</button>
 </main>
-<script>
-(function () {
+<script type="module">
+import { isBanned } from './pin-ban.js';
+if (isBanned()) {
+  document.querySelector('main').innerHTML =
+    '<h1>You are banned</h1>' +
+    '<p>You entered the wrong PIN 3 times. This browser can no longer use this site.</p>' +
+    '<p>Contact the owner if you think this is a mistake.</p>';
+} else {
   var target = 'index.html?r=' + Date.now() + location.hash;
   var left = 5;
   var out = document.getElementById('countdown');
@@ -160,7 +322,7 @@ const RETRY_HTML = `<!doctype html>
     out.textContent = 'Trying again in ' + left + ' s…';
   }, 1000);
   window.addEventListener('pageshow', function (event) { if (event.persisted) location.reload(); });
-})();
+}
 </script>
 </body>
 </html>
@@ -205,6 +367,7 @@ function patchTunnel(source) {
 const PATCHED_JS = {
   'js/app.js': patchAppJs,
   'js/net/tunnelBridge.js': patchTunnelBridge,
+  'js/ui/PlayerJoinView.js': patchPlayerJoinView,
   'js/util/ClientLog.js': (s) => patchGuestFlag(s, 'js/util/ClientLog.js'),
   'js/util/ErrorTrail.js': (s) => patchGuestFlag(s, 'js/util/ErrorTrail.js'),
 };
@@ -242,8 +405,28 @@ async function verifyMirror() {
   if (!bridge.includes("import(new URL('v1/tunnel.js', document.baseURI).href)")) problems.push('js/net/tunnelBridge.js: tunnel import patch missing');
   if (!bridge.includes("'retry.html?r='")) problems.push('js/net/tunnelBridge.js: reconnect redirect patch missing');
   if (!(await readFile(join(outDir, 'js/app.js'), 'utf8')).includes('if (true) {\n            await this._initPlayerMode();')) problems.push('js/app.js: guest-mode patch missing');
+  if (!index.includes(`?v=${MIRROR_VERSION}`)) problems.push('index.html: mirror version stamp missing');
+  const joinView = await readFile(join(outDir, 'js/ui/PlayerJoinView.js'), 'utf8');
+  if (!joinView.includes("from '../../pin-ban.js'")) problems.push('js/ui/PlayerJoinView.js: shared ban module import missing');
+  if (!joinView.includes('async refresh() {\n        if (cpIsBanned())')) problems.push('js/ui/PlayerJoinView.js: ban check in refresh missing');
+  if (!joinView.includes('_renderJoin() {\n        if (cpIsBanned())')) problems.push('js/ui/PlayerJoinView.js: ban check on join screen missing');
+  if (!joinView.includes("joinBtn.addEventListener('click', async () => {\n            if (cpIsBanned())")) problems.push('js/ui/PlayerJoinView.js: ban check on join click missing');
+  if (!joinView.includes('_renderBanned()')) problems.push('js/ui/PlayerJoinView.js: banned screen missing');
+  if (joinView.includes("'cloudplay_ban_v1'")) problems.push('js/ui/PlayerJoinView.js: ban policy duplicated instead of imported');
+  const banModule = await readFile(join(outDir, 'pin-ban.js'), 'utf8');
+  if (!banModule.includes('export function isBanned()') || !banModule.includes("'cloudplay_ban_v1'") || !banModule.includes("body.error === 'invalid_pin'")) problems.push('pin-ban.js: ban policy module missing or changed');
+  let locale = null;
+  try {
+    locale = JSON.parse(await readFile(join(outDir, 'locales/en.json'), 'utf8'));
+  } catch {
+    problems.push('locales/en.json: invalid JSON');
+  }
+  if (locale && (!locale.player || typeof locale.player.bannedTitle !== 'string' || typeof locale.player.pinWrongLeft !== 'string' || typeof locale.player.pinWrongLeftLocked !== 'string')) {
+    problems.push('locales/en.json: ban strings missing');
+  }
   const retry = await readFile(join(outDir, 'retry.html'), 'utf8');
   if (!retry.includes("var target = 'index.html?r=' + Date.now() + location.hash")) problems.push('retry.html: retry target missing');
+  if (!retry.includes("from './pin-ban.js'") || !retry.includes('You are banned')) problems.push('retry.html: ban check missing');
   if (problems.length) throw new Error(`Mirror verification failed:\n  ${problems.join('\n  ')}`);
 }
 
@@ -275,6 +458,8 @@ async function main() {
     else if (rel.endsWith('.js')) {
       text = rewriteJs(text);
       if (PATCHED_JS[rel]) text = PATCHED_JS[rel](text);
+    } else if (rel === 'locales/en.json') {
+      text = patchLocaleEn(text);
     } else if (rel.endsWith('.webmanifest')) {
       text = text.replace('"start_url": "/"', '"start_url": "./"').replace('"scope": "/"', '"scope": "./"');
     }
@@ -296,8 +481,9 @@ async function main() {
     await writeFile(join(outDir, 'v1', name), name === 'tunnel.js' ? patchTunnel(source) : source);
   }
 
-  // Bridge service worker (scope: /mw/) and the reconnecting page.
+  // Bridge service worker (scope: /mw/), the shared PIN-ban policy and the reconnecting page.
   await writeFile(join(outDir, 'sw.js'), await readFile(swSource, 'utf8'));
+  await writeFile(join(outDir, 'pin-ban.js'), await readFile(pinBanSource, 'utf8'));
   await writeFile(join(outDir, 'retry.html'), RETRY_HTML);
 
   await verifyMirror();
@@ -321,6 +507,10 @@ async function main() {
       `  ${v1Sources['pairing.js'].sha}). The tunnel\'s rendezvous origin and STUN host point at`,
       `  ${RENDEZVOUS_HOST}.`,
       '- `sw.js` is replaced by this site\'s bridge worker, adapted from MoonlightWeb\'s `sw.js`.',
+      '- `pin-ban.js` is copied from `site/src/pin-ban.js`: the shared PIN-ban policy',
+      '  (wrong-PIN counter, ban record and cookie), imported by `js/ui/PlayerJoinView.js`',
+      '  and by `retry.html`. English ban messages are added to `locales/en.json`;',
+      '  other languages fall back to them.',
       '- Owner pages and installer bootstrap files are not used.',
       '',
     ].join('\n'),

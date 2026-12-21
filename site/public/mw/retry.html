@@ -43,8 +43,14 @@
   <p id="countdown" role="status">Trying again in 5 s…</p>
   <button id="retry" type="button">Try again now</button>
 </main>
-<script>
-(function () {
+<script type="module">
+import { isBanned } from './pin-ban.js';
+if (isBanned()) {
+  document.querySelector('main').innerHTML =
+    '<h1>You are banned</h1>' +
+    '<p>You entered the wrong PIN 3 times. This browser can no longer use this site.</p>' +
+    '<p>Contact the owner if you think this is a mistake.</p>';
+} else {
   var target = 'index.html?r=' + Date.now() + location.hash;
   var left = 5;
   var out = document.getElementById('countdown');
@@ -56,7 +62,7 @@
     out.textContent = 'Trying again in ' + left + ' s…';
   }, 1000);
   window.addEventListener('pageshow', function (event) { if (event.persisted) location.reload(); });
-})();
+}
 </script>
 </body>
 </html>

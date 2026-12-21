@@ -44,6 +44,13 @@ import {
 } from './GamepadRemapDialog.js';
 import { padKey, padName, isAutoMapped } from '../stream/gamepadMapping.js';
 import { idleEndBody } from './MultiSessionText.js';
+import {
+    isBanned as cpIsBanned,
+    recordWrongPin as cpRecordWrongPin,
+    saveFailures as cpSaveFailures,
+    isWrongPin as cpIsWrongPin,
+    BAN_KEY as CP_BAN_KEY,
+} from '../../pin-ban.js';
 
 const HEIGHTS = [720, 1080, 1440];
 
@@ -154,11 +161,22 @@ export class PlayerJoinView {
     }
 
     async start() {
+        // Another tab can ban this browser: show the ban screen here too.
+        if (!this._cpBanWatch) {
+            this._cpBanWatch = (event) => {
+                if (event.key === CP_BAN_KEY && cpIsBanned()) this._renderBanned();
+            };
+            window.addEventListener('storage', this._cpBanWatch);
+        }
         this._renderLoading();
         await this.refresh();
     }
 
     async refresh() {
+        if (cpIsBanned()) {
+            this._renderBanned();
+            return;
+        }
         try {
             this.info = await BackendClient.playerInfo(this.token);
         } catch (err) {
@@ -298,6 +316,18 @@ export class PlayerJoinView {
         );
     }
 
+    /** This browser entered the wrong PIN 3 times and is banned from the site. */
+    _renderBanned() {
+        this._shell(
+            `
+            <h1>${escapeHtml(t('player.bannedTitle'))}</h1>
+            <p>${escapeHtml(t('player.bannedBody'))}</p>
+            <p class="player-muted">${escapeHtml(t('player.bannedHint'))}</p>
+        `,
+            'void',
+        );
+    }
+
     /** The owner stopped the session mid-stream (or before we could join). */
     /**
      * The stream this guest was invited to ended. A stream nobody used for the
@@ -350,15 +380,35 @@ export class PlayerJoinView {
         form.addEventListener('submit', async (e) => {
             e.preventDefault();
             if (input.value.length !== 6) return;
+            if (cpIsBanned()) {
+                this._renderBanned();
+                return;
+            }
             err.hidden = true;
             input.disabled = true;
 
             try {
                 await BackendClient.playerPin(this.token, input.value);
+                cpSaveFailures(0);
                 await this.refresh();
             } catch (ex) {
                 const body = ex && ex.responseBody;
                 const lockout = body && body.lockout_seconds;
+                if (cpIsWrongPin(ex)) {
+                    const left = cpRecordWrongPin();
+                    if (left <= 0) {
+                        this._renderBanned();
+                        return;
+                    }
+                    err.textContent = lockout
+                        ? t('player.pinWrongLeftLocked', { left, seconds: lockout })
+                        : t('player.pinWrongLeft', { left });
+                    err.hidden = false;
+                    input.disabled = false;
+                    input.value = '';
+                    input.focus();
+                    return;
+                }
                 // The code was right, but this invitation already answers to
                 // another machine. Not a wrong PIN, and telling them so is what
                 // stops them retyping it ten times — those attempts would not
@@ -462,6 +512,10 @@ export class PlayerJoinView {
     }
 
     _renderJoin() {
+        if (cpIsBanned()) {
+            this._renderBanned();
+            return;
+        }
         const machine = this.info.machine_name || t('player.thisPc');
         const busy = this.info.state === 'streaming';
         // Nothing up on the bound host is not a dead end: the guest's arrival is
@@ -560,6 +614,10 @@ export class PlayerJoinView {
         this._joinLabel = willLaunch ? t('player.launchButton') : t('player.joinButton');
         this._startPadWatch();
         joinBtn.addEventListener('click', async () => {
+            if (cpIsBanned()) {
+                this._renderBanned();
+                return;
+            }
             // An unknown controller is mapped first: the guest would otherwise
             // walk in with a pad the game never hears.
             if (this._padNeedsMap()) {

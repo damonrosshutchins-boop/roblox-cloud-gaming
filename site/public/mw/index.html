@@ -24,7 +24,7 @@
              (js/bootWatch.js). First, because a browser opens at most six
              connections to a host: once six files hang, every later request
              waits behind them, and a watchdog asked for last never arrives. -->
-        <script async src="./js/bootWatch.js?v=mirror1"></script>
+        <script async src="./js/bootWatch.js?v=mirror2"></script>
         <link rel="manifest" href="./manifest.webmanifest" />
         <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png" />
         <!-- Cyberpunk-style display + mono fonts, served from this machine.
@@ -32,9 +32,9 @@
              existed: an invited player reaching their host through it would
              have told Google their address before the page had drawn anything.
              See css/fonts.css. Graceful fallback to the system stack as before. -->
-        <link rel="stylesheet" href="./css/fonts.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/fonts.css?v=mirror2" />
         <!-- Design system: tokens → base → layout → components → views → stream.
-             ?v=mirror1 is replaced by the running app version server-side
+             ?v=mirror2 is replaced by the running app version server-side
              (StaticFileHandler), so every release busts the stylesheet cache with
              no manual bump.
 
@@ -42,19 +42,19 @@
              served for frontend routes at any depth (the SPA fallback answers
              /admin, /p and /p/<token>), and a relative href would resolve
              against /p/ and 404. -->
-        <link rel="stylesheet" href="./css/tokens.css?v=mirror1" />
-        <link rel="stylesheet" href="./css/base.css?v=mirror1" />
-        <link rel="stylesheet" href="./css/layout.css?v=mirror1" />
-        <link rel="stylesheet" href="./css/components.css?v=mirror1" />
-        <link rel="stylesheet" href="./css/views/hosts.css?v=mirror1" />
-        <link rel="stylesheet" href="./css/views/apps.css?v=mirror1" />
-        <link rel="stylesheet" href="./css/views/settings.css?v=mirror1" />
-        <link rel="stylesheet" href="./css/views/login.css?v=mirror1" />
-        <link rel="stylesheet" href="./css/views/admin.css?v=mirror1" />
-        <link rel="stylesheet" href="./css/views/share.css?v=mirror1" />
-        <link rel="stylesheet" href="./css/views/gamepad.css?v=mirror1" />
-        <link rel="stylesheet" href="./css/stream.css?v=mirror1" />
-        <link rel="stylesheet" href="./css/securing.css?v=mirror1" />
+        <link rel="stylesheet" href="./css/tokens.css?v=mirror2" />
+        <link rel="stylesheet" href="./css/base.css?v=mirror2" />
+        <link rel="stylesheet" href="./css/layout.css?v=mirror2" />
+        <link rel="stylesheet" href="./css/components.css?v=mirror2" />
+        <link rel="stylesheet" href="./css/views/hosts.css?v=mirror2" />
+        <link rel="stylesheet" href="./css/views/apps.css?v=mirror2" />
+        <link rel="stylesheet" href="./css/views/settings.css?v=mirror2" />
+        <link rel="stylesheet" href="./css/views/login.css?v=mirror2" />
+        <link rel="stylesheet" href="./css/views/admin.css?v=mirror2" />
+        <link rel="stylesheet" href="./css/views/share.css?v=mirror2" />
+        <link rel="stylesheet" href="./css/views/gamepad.css?v=mirror2" />
+        <link rel="stylesheet" href="./css/stream.css?v=mirror2" />
+        <link rel="stylesheet" href="./css/securing.css?v=mirror2" />
         <link rel="icon" href="./assets/favicon.ico" type="image/x-icon" />
     </head>
     <body>
@@ -153,6 +153,6 @@
             </footer>
         </div>
 
-        <script type="module" src="./js/app.js?v=mirror1"></script>
+        <script type="module" src="./js/app.js?v=mirror2"></script>
     </body>
 </html>
