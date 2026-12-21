@@ -35,7 +35,12 @@
 //    joined a stream the owner started locally on the desktop), the guard
 //    revokes that invitation within about 8 seconds. This is a fail-closed
 //    backstop; the owner should still not start local streams while an
-//    invitation is live.
+//    invitation is live;
+//  * watches MoonlightWeb's share state for wrong-PIN attempts: when an
+//    active invitation has 3 or more wrong PINs recorded, the guard
+//    deactivates that player slot. The invitation then stops working even if
+//    the visitor clears the site's browser-side ban. The owner must seal a
+//    new invitation to let the visitor in again.
 //
 // Options (used by tests; nothing starts it with these in normal use):
 //   --watch <process name>        target process (default RobloxPlayerBeta)
@@ -43,8 +48,8 @@
 //                                 display and skip focus operations
 //                                 (hidden-desktop test)
 //   --simulate-share-stream <n>   treat share slot n as streaming (test)
-//   --dry-run-share-watch         log share-watch revocations without calling
-//                                 MoonlightWeb (test)
+//   --dry-run-share-watch         log share-watch revocations (stream and
+//                                 wrong-PIN) without calling MoonlightWeb (test)
 //
 // Build: csc.exe /nologo /target:winexe /optimize+ /out:roblox-guard.exe roblox-guard.cs
 // (needs System.Web.Extensions.dll, referenced by csc's default response file)
@@ -100,6 +105,10 @@ internal static class RobloxGuard
     // A shared player stream that runs this long without the Roblox virtual
     // display is revoked (unless the guard is engaged on the display).
     private const double ShareGraceSeconds = 8.0;
+
+    // An active invitation with this many wrong PINs recorded by MoonlightWeb
+    // is revoked (same limit as the site's 3-wrong-PIN ban).
+    private const int SharePinFailureLimit = 3;
 
     private const string TextStarting = "Starting Roblox...\r\n\r\nPlease wait.";
     private const string TextClosed = "Roblox closed.\r\n\r\nLeave the stream page to end your session.";
@@ -265,6 +274,8 @@ internal static class RobloxGuard
     // Share watchdog state, touched only by the watch thread.
     private static readonly Dictionary<int, DateTime> _shareStreamSince = new Dictionary<int, DateTime>();
     private static readonly Dictionary<int, DateTime> _shareRetryAfter = new Dictionary<int, DateTime>();
+    private static readonly HashSet<int> _pinDryRunLogged = new HashSet<int>();
+    private static DateTime _pinWatchWarnAfter = DateTime.MinValue;
 
     private static void Log(string message)
     {
@@ -901,6 +912,7 @@ internal static class RobloxGuard
 
     private static void ShareWatchTick(DateTime now)
     {
+        RevokeSlotsWithPinFailures(now);
         if (_engaged)
         {
             _shareStreamSince.Clear();
@@ -967,13 +979,13 @@ internal static class RobloxGuard
             using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
             {
                 string body = reader.ReadToEnd();
-                JavaScriptSerializer js = new JavaScriptSerializer();
-                Dictionary<string, object> root = js.DeserializeObject(body) as Dictionary<string, object>;
-                if (root == null) return null;
-                object slotsObj;
-                if (!root.TryGetValue("slots", out slotsObj)) return null;
-                object[] arr = slotsObj as object[];
-                if (arr == null) return null;
+                string parseError;
+                object[] arr = ParseShareSlots(body, out parseError);
+                if (arr == null)
+                {
+                    LogOnce("share watch: status read failed: " + parseError);
+                    return null;
+                }
                 List<int> streaming = new List<int>();
                 foreach (object o in arr)
                 {
@@ -995,6 +1007,133 @@ internal static class RobloxGuard
         {
             LogOnce("share watch: status read failed: " + ex.Message);
             return null;
+        }
+    }
+
+    // Both share-state readers take the "slots" array out of a MoonlightWeb
+    // JSON document (the status reply or share.json).
+    private static object[] ParseShareSlots(string json, out string error)
+    {
+        error = null;
+        try
+        {
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            Dictionary<string, object> root = js.DeserializeObject(json) as Dictionary<string, object>;
+            if (root == null)
+            {
+                error = "unexpected share state format";
+                return null;
+            }
+            object slotsObj;
+            if (!root.TryGetValue("slots", out slotsObj) || !(slotsObj is object[]))
+            {
+                error = "share state has no slots";
+                return null;
+            }
+            return (object[])slotsObj;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return null;
+        }
+    }
+
+    // If share.json cannot be read or no longer has the expected layout, the
+    // wrong-PIN revoke is off until it can. Repeat that warning at most every
+    // 5 minutes so a silent fail-open cannot hide in the log for long.
+    private static void WarnPinWatch(string message)
+    {
+        DateTime now = DateTime.UtcNow;
+        if (now < _pinWatchWarnAfter) return;
+        _pinWatchWarnAfter = now.AddMinutes(5);
+        Log(message);
+    }
+
+    // MoonlightWeb records the wrong-PIN count of each active invitation in
+    // its share state (slots[].activation.pinFailures). The count rises with
+    // every wrong PIN, stays through the PIN lockout, and resets on a correct
+    // PIN or a new activation. The file is in the owner's profile (%APPDATA%),
+    // which this guard can read because it runs as the owner.
+    private static Dictionary<int, int> FetchSharePinFailures()
+    {
+        try
+        {
+            string path = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "MoonlightWeb", "MoonlightWeb", "share.json");
+            string body;
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (StreamReader reader = new StreamReader(fs, Encoding.UTF8))
+            {
+                body = reader.ReadToEnd();
+            }
+            string parseError;
+            object[] arr = ParseShareSlots(body, out parseError);
+            if (arr == null)
+            {
+                WarnPinWatch("share watch: pin watch cannot read share state: " + parseError);
+                return null;
+            }
+            Dictionary<int, int> failures = new Dictionary<int, int>();
+            foreach (object o in arr)
+            {
+                Dictionary<string, object> d = o as Dictionary<string, object>;
+                if (d == null) continue;
+                object slotObj, actObj;
+                if (!d.TryGetValue("slot", out slotObj) || !d.TryGetValue("activation", out actObj)) continue;
+                int slot = Convert.ToInt32(slotObj);
+                if (slot < 2) continue;
+                Dictionary<string, object> act = actObj as Dictionary<string, object>;
+                if (act == null) continue;
+                object failObj;
+                if (!act.TryGetValue("pinFailures", out failObj) || failObj == null)
+                {
+                    WarnPinWatch("share watch: pin watch cannot read pinFailures for slot " + slot + " (share.json layout changed?)");
+                    return null;
+                }
+                int count = Convert.ToInt32(failObj);
+                if (count > 0) failures[slot] = count;
+            }
+            LogOnce("share watch: pin watch connected");
+            return failures;
+        }
+        catch (Exception ex)
+        {
+            WarnPinWatch("share watch: pin watch cannot read share state: " + ex.Message);
+            return null;
+        }
+    }
+
+    private static void RevokeSlotsWithPinFailures(DateTime now)
+    {
+        Dictionary<int, int> failures = FetchSharePinFailures();
+        if (failures == null) return;
+        foreach (KeyValuePair<int, int> kv in failures)
+        {
+            int slot = kv.Key;
+            int count = kv.Value;
+            if (count < SharePinFailureLimit) continue;
+            DateTime retryAfter;
+            if (_shareRetryAfter.TryGetValue(slot, out retryAfter) && now < retryAfter) continue;
+            if (_dryRunShareWatch)
+            {
+                if (_pinDryRunLogged.Add(slot))
+                {
+                    Log("share watch dry-run: would revoke slot " + slot + " invitation (" + count + " wrong PINs)");
+                }
+                continue;
+            }
+            if (DeactivateShareSlot(slot))
+            {
+                Log("share watch: revoked slot " + slot + " invitation (" + count + " wrong PINs)");
+                _shareStreamSince.Remove(slot);
+                _shareRetryAfter.Remove(slot);
+            }
+            else
+            {
+                _shareRetryAfter[slot] = now.AddSeconds(10);
+            }
         }
     }
 
