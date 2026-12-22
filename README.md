@@ -39,6 +39,8 @@ Browser on GitHub Pages
 5. Press **Start and join**. Roblox opens on the host's virtual display. Pick a game and play.
 6. Click **Close player** above the frame to end the stream and return to the site card.
 
+Only the visitor should open the player and enter the PIN. The first browser that enters the PIN binds the invitation: if the owner tests it in their own browser, the visitor sees **Invitation already used** and the vault must be sealed again.
+
 The unlocked tab shows the PIN until you press **Lock now**, reload, leave the page, or stay idle for 10 minutes. Auto-lock pauses while the player is open and starts again after you close it. The unlock is held only in that tab's memory.
 
 ## Update the embedded MoonlightWeb client
@@ -77,7 +79,7 @@ Keep this PC powered on, awake, and signed in while someone streams. MoonlightWe
 
 ## Re-seal the vault (new play link + PIN)
 
-Run this whenever the play link or PIN leaked, someone else needs access, an invitation was revoked (for example by the guard watchdog, the wrong-PIN guard, or Close in Admin), the visitor's browser lost its cookie, or you want to rotate the invitation. Node.js 20+ is required.
+Run this whenever the play link or PIN leaked, someone else needs access, an invitation was revoked (for example by the guard watchdog, the wrong-PIN guard, or Close in Admin), the visitor's browser lost its cookie, the owner entered the PIN in their own browser (which binds the invitation to that browser), or you want to rotate the invitation. Node.js 20+ is required.
 
 ```bash
 cd site
